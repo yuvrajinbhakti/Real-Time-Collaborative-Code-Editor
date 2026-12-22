@@ -1,0 +1,347 @@
+/**
+ * The interview room.
+ *
+ * Its own file, imported by InterviewPage, because src/pages/superset.css is
+ * not imported by anything and styles added there silently do nothing.
+ *
+ * Three regions: who is here, the editor, and what the code printed. The
+ * editor takes whatever height is left, so the output never pushes the Run
+ * button or the code off the screen.
+ */
+
+.iv-gate {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    color: #f2f2f2;
+    text-align: center;
+}
+
+.iv-gate h2 {
+    margin: 0;
+    font-size: 22px;
+}
+
+.iv-gate p {
+    margin: 0;
+    opacity: 0.7;
+}
+
+.iv-gate .inputBox {
+    width: min(320px, 90vw);
+    margin-bottom: 0;
+}
+
+.iv-link {
+    color: #4aed88;
+}
+
+.iv-room {
+    display: flex;
+    height: 100vh;
+    color: #f2f2f2;
+}
+
+.iv-side {
+    width: 220px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    background: #1c1e29;
+    border-right: 1px solid #343746;
+    overflow-y: auto;
+}
+
+.iv-logo {
+    height: 44px;
+    align-self: flex-start;
+    margin-bottom: 18px;
+}
+
+.iv-sideHeading {
+    margin: 0 0 12px;
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.6;
+}
+
+.iv-people {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.iv-people .client {
+    font-size: 13px;
+    max-width: 88px;
+}
+
+.iv-people .userName {
+    margin-top: 6px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.iv-hostBadge {
+    margin-top: 4px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #10131a;
+    background: #f1c75b;
+}
+
+.iv-sideActions {
+    margin-top: auto;
+    padding-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.iv-button {
+    padding: 8px 12px;
+    border: 1px solid #454a5f;
+    border-radius: 6px;
+    background: #2a2d3c;
+    color: #f2f2f2;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.iv-button:hover:not(:disabled) {
+    background: #353a4d;
+}
+
+.iv-button:focus-visible,
+.iv-field select:focus-visible {
+    outline: 2px solid #4aed88;
+    outline-offset: 2px;
+}
+
+.iv-button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.iv-button.is-primary {
+    min-width: 96px;
+    border-color: #4aed88;
+    background: #4aed88;
+    color: #10131a;
+    font-weight: 600;
+}
+
+.iv-button.is-primary:hover:not(:disabled) {
+    background: #37c56d;
+}
+
+.iv-button.is-quiet {
+    border-color: transparent;
+    background: transparent;
+    opacity: 0.75;
+}
+
+.iv-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.iv-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    background: #1c1e29;
+    border-bottom: 1px solid #343746;
+}
+
+.iv-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+}
+
+.iv-field span {
+    opacity: 0.7;
+}
+
+.iv-field select {
+    padding: 7px 10px;
+    border: 1px solid #454a5f;
+    border-radius: 6px;
+    background: #2a2d3c;
+    color: #f2f2f2;
+    font: inherit;
+}
+
+.iv-editor {
+    flex: 1;
+    min-height: 0;
+    background: #282a36;
+}
+
+/* App.css sizes the editor for the old full-height page. Here it fills the
+   space between the bar and the output instead. */
+.iv-editor .CodeMirror {
+    height: 100%;
+    min-height: 0;
+    padding-top: 8px;
+    font-size: 15px;
+    line-height: 1.5;
+}
+
+.iv-output {
+    flex: none;
+    height: 30vh;
+    min-height: 140px;
+    display: flex;
+    flex-direction: column;
+    background: #14161f;
+    border-top: 1px solid #343746;
+}
+
+.iv-outputHead {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 8px 12px;
+    font-size: 13px;
+    border-bottom: 1px solid #262938;
+}
+
+.iv-outputTitle {
+    font-weight: 600;
+}
+
+.iv-outputStatus {
+    opacity: 0.75;
+}
+
+.iv-outputStatus.is-error,
+.iv-outputStatus.is-timeout {
+    opacity: 1;
+    color: #ff9c8a;
+}
+
+.iv-outputNote {
+    flex: none;
+    margin: 0;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: #f1c75b;
+}
+
+.iv-outputBody {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* People who have used this room before but are not here now. Only rendered
+   when the server has a store behind it; without one there is nothing to show
+   and the whole block is absent rather than an empty heading. */
+.recentList {
+    margin-top: 20px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    padding-top: 14px;
+}
+
+.recentList h3 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.6;
+}
+
+.recentUser {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 13px;
+    padding: 4px 0;
+    opacity: 0.8;
+}
+
+.recentName {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.recentWhen {
+    font-size: 11px;
+    opacity: 0.55;
+    white-space: nowrap;
+    flex: none;
+}
+
+/* On a narrow screen the sidebar becomes a strip across the top rather than
+   disappearing: the invite link and the way out live nowhere else. */
+@media (max-width: 720px) {
+    .iv-room {
+        flex-direction: column;
+    }
+
+    .iv-side {
+        width: auto;
+        flex-direction: row;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 12px;
+        border-right: 0;
+        border-bottom: 1px solid #343746;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+
+    .iv-logo,
+    .iv-sideHeading,
+    .recentList {
+        display: none;
+    }
+
+    .iv-people {
+        flex-wrap: nowrap;
+        gap: 10px;
+    }
+
+    .iv-sideActions {
+        margin-top: 0;
+        margin-left: auto;
+        padding-top: 0;
+        flex-direction: row;
+    }
+
+    .iv-sideActions .iv-button {
+        padding: 6px 10px;
+        font-size: 13px;
+        white-space: nowrap;
+    }
+
+    .iv-main {
+        min-height: 0;
+    }
+}

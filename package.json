@@ -44,6 +44,7 @@
     "passport-jwt": "^4.0.1",
     "passport-local": "^1.0.0",
     "prom-client": "^14.2.0",
+    "pyodide": "314.0.8",
     "qrcode": "^1.5.3",
     "rate-limiter-flexible": "^4.0.1",
     "react": "^18.2.0",
@@ -94,7 +95,7 @@
     "docker:logs:app": "docker-compose logs -f app",
     "docker:clean": "docker system prune -af && docker volume prune -f",
     "test:convergence": "node test-convergence.mjs local",
-    "test:services": "node --test services/*.test.js",
+    "test:server": "node --test services/*.test.js ./*.test.js",
     "chaos": "node chaos/chaos.mjs",
     "chaos:selftest": "SELFTEST=1 node chaos/chaos.mjs"
   },

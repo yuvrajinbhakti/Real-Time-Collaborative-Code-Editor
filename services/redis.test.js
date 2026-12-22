@@ -1,7 +1,7 @@
 /**
  * Where the Redis service connects, given what the deployment was told.
  *
- * Run with `npm run test:services`. Nothing here opens a connection: the
+ * Run with `npm run test:server`. Nothing here opens a connection: the
  * clients are built with `lazyConnect` and never asked to connect, so this
  * reads back what ioredis understood rather than what a server accepted.
  *

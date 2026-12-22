@@ -3,9 +3,10 @@
 Multiple people editing one document at once, over WebSockets, with the merge
 logic backed by a property test rather than by hope.
 
-**[Live demo](https://real-time-code-editor-codebuddy.onrender.com/)** · open it
-in two tabs and type in the same line. The host is a free tier that sleeps, so
-the first request after a quiet spell can take half a minute to wake.
+**[Live demo](https://real-time-code-editor-codebuddy.onrender.com/)** · create
+an interview, open its link in a second tab, and type in the same line. The host
+is a free tier that sleeps, so the first request after a quiet spell can take
+half a minute to wake.
 
 ---
 
@@ -83,11 +84,35 @@ There is also a **[browser visualiser](https://yuvrajinbhakti.github.io/ot-core/
 edit two operations, watch them transform against each other, and run either
 fuzzer live.
 
+## Interview rooms
+
+The editor is now the middle of a coding interview. One person creates the
+interview and gets a link; whoever opens the link joins with a name and nothing
+else.
+
+- **Roles.** The browser that created the interview is the interviewer. That is
+  held in an `HttpOnly` cookie the page's own script cannot read, the server
+  keeps only a hash of it, and it lapses after an hour of not being used. There
+  is one link, not a secret second one to send to the wrong person.
+- **Language.** JavaScript, Python, Java, C++ or Go, chosen by anybody and
+  changed for everybody. The starter code follows the language until somebody
+  types; after that the text is left alone.
+- **Run.** JavaScript and Python run in the browser of whoever pressed Run, and
+  the output goes to everyone in the room. Nothing runs on the server. The
+  program gets a sandboxed frame with an origin of its own and a policy that
+  allows it no network connection at all, a Worker that is killed after five
+  seconds, and 64K of output. Python is [Pyodide](https://pyodide.org), served
+  from this server rather than a CDN; the page downloads it once and hands it
+  to the sandbox, because a frame with no origin gets no browser cache.
+
+```bash
+npm run test:server    # roles, language and run relay, against a real socket server
+```
+
 ## AI code review
 
-Rooms can request an automated review of the current buffer, backed by Google
-Gemini (free tier) or OpenAI. Reviews are collaborative — everyone in the room
-sees the findings and can comment on them.
+The interviewer can request an automated review of the current buffer, backed
+by Google Gemini (free tier) or OpenAI.
 
 ```bash
 curl https://real-time-code-editor-codebuddy.onrender.com/api/ai-review/status
@@ -175,6 +200,22 @@ simple model and wrote down what it costs.
 at 75ms P95, >10,000 ops/sec, error rate under 0.5% — all real, all measured
 against code that no longer exists, and all about throughput rather than
 correctness. They are here as history, not as a claim about the current build.
+
+**Java, C++ and Go do not run.** They highlight. Running them needs a compiler,
+which means a sandbox on a server, which does not exist yet.
+
+**No accounts.** An interview belongs to the browser that created it. Clear the
+cookies, switch machines, or leave it idle for an hour, and that browser is a
+guest like any other. Scheduling an interview for next week needs sign-in, which
+is not built.
+
+**Python takes a moment to start.** Every run boots a fresh interpreter, so
+that one run cannot leave anything behind for the next. That is about a second
+at best and several on a slow machine, before the program's own time.
+
+**The run sandbox is checked in Chrome only.** It leans on standard pieces — a
+sandboxed frame, a Content-Security-Policy, a Worker — but Firefox and Safari
+have not been tested.
 
 **The free tier sleeps.** First request after idle can take 30+ seconds.
 

@@ -3,6 +3,8 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const collabSocket = require('./collab-socket');
+const interviewRoutes = require('./interview-routes');
+const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
 
 const app = express();
@@ -14,6 +16,7 @@ const io = new Server(server, {
   }
 });
 
+pagePolicies.attach(app);
 app.use(express.static('build'));
 
 // Status API
@@ -24,6 +27,8 @@ app.get('/api/status', (req, res) => {
     timestamp: new Date().toISOString() 
   });
 });
+
+interviewRoutes.attach(app);
 
 app.use((req, res, next) => {
   res.sendFile(path.join(__dirname, 'build', 'index.html'));

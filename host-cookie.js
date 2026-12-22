@@ -1,0 +1,39 @@
+/**
+ * The cookie that makes a browser the host of an interview.
+ *
+ * One per interview, named after it, holding the secret `interviews.create()`
+ * minted. Both the HTTP routes and the socket handshake read it, so the name
+ * and the parsing live here rather than in either.
+ *
+ * HttpOnly, because nothing in the page needs to read it and a script that
+ * could read it could become the host. SameSite=Strict, so no other site can
+ * cause it to be sent, including on a WebSocket handshake. Secure always:
+ * browsers accept that on http://localhost, so development needs no exception.
+ */
+
+const { HOST_IDLE_MS } = require('./interviews');
+
+const name = (roomId) => `ivh_${roomId}`;
+
+function options() {
+  return {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    path: '/',
+    expires: new Date(Date.now() + HOST_IDLE_MS),
+  };
+}
+
+/** The host secret for `roomId` in a Cookie header, or undefined. */
+function read(header, roomId) {
+  if (typeof header !== 'string' || typeof roomId !== 'string') return undefined;
+  const wanted = name(roomId);
+  for (const pair of header.split(';')) {
+    const at = pair.indexOf('=');
+    if (at !== -1 && pair.slice(0, at).trim() === wanted) return pair.slice(at + 1).trim();
+  }
+  return undefined;
+}
+
+module.exports = { name, options, read };

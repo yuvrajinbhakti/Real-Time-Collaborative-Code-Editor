@@ -1,0 +1,20 @@
+/**
+ * The sizes both sides hold to.
+ *
+ * CommonJS, and under src/, for the same reason as Actions.js: the browser
+ * stops at these so nobody is surprised, and the server stops at them because
+ * a browser is not the only thing that can send it a message. One list, so the
+ * two cannot drift.
+ *
+ * MAX_RUN_OUTPUT is how much of a program's output is kept. The output is
+ * whatever a participant's program printed, so its size is theirs to choose.
+ * 64K characters is more than anybody reads in an interview and small enough
+ * to send to every socket in the room without a second thought. The rest is
+ * cut, and the panel says so.
+ */
+module.exports = {
+    MAX_ROOM_ID: 128,
+    MAX_NAME: 40,
+    MAX_RUN_OUTPUT: 64 * 1024,
+    RUN_STATUSES: ['ok', 'error', 'timeout'],
+};

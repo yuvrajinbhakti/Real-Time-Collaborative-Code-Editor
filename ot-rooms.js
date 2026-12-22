@@ -49,6 +49,7 @@
 let Server = null;
 let loading = null;
 const store = require('./ot-store');
+const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
 
 function init(redisService = null) {
   store.use(redisService);
@@ -103,11 +104,10 @@ const CATCH_UP_WINDOW_MS = 10000;
 /** @type {Map<string, { server: Server, sockets: Set<string>, cursors: Map<string, object> }>} */
 const rooms = new Map();
 
-const STARTER = [
-  '// Everyone here is editing the same document.',
-  '// Type in the same line as somebody else — both edits survive.',
-  '',
-].join('\n');
+// What a new room opens with unless its caller says otherwise: the starter for
+// the language a room starts in. Shared with the browser, which needs to
+// recognise it to know whether anybody has typed yet. See src/languages.js.
+const STARTER = LANGUAGES[DEFAULT_LANGUAGE].starter;
 
 /**
  * Rooms currently being loaded from the store.
@@ -129,7 +129,7 @@ const opening = new Map();
  * server's whole job is to put operations in an order, and an `await` in that
  * path is an invitation to interleave two of them.
  */
-async function ensure(roomId) {
+async function ensure(roomId, starter = STARTER) {
   const already = rooms.get(roomId);
   if (already) return already;
 
@@ -140,7 +140,7 @@ async function ensure(roomId) {
     const saved = await store.load(roomId);
     const it = {
       server: new Server(
-        saved ? { document: saved.document, revision: saved.revision } : { document: STARTER }
+        saved ? { document: saved.document, revision: saved.revision } : { document: starter }
       ),
       sockets: new Set(),
       cursors: new Map(),
@@ -197,9 +197,9 @@ function requireServer() {
  * the point: there is now one authoritative answer to "what does this file say",
  * and a joiner gets it without a peer having to be awake and willing to send it.
  */
-async function join(roomId, socketId, username) {
+async function join(roomId, socketId, username, starter) {
   requireServer();
-  const it = await ensure(roomId);
+  const it = await ensure(roomId, starter);
   it.sockets.add(socketId);
 
   // Who has used this room, keyed by name so returning updates rather than

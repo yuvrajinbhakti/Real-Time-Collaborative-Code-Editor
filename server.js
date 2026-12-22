@@ -4,6 +4,9 @@ const http = require('http');
 const path = require('path');
 const { Server } = require('socket.io');
 const collabSocket = require('./collab-socket');
+const interviewRoutes = require('./interview-routes');
+const interviews = require('./interviews');
+const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
 const metrics = require('./services/metrics');
 metrics.init();
@@ -128,6 +131,7 @@ function cleanupCollaborativeReviews() {
 console.log('🧹 AI Code Review periodic cleanup scheduled (every hour)');
 
 // Middleware setup
+pagePolicies.attach(app);
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -560,6 +564,8 @@ app.post('/api/ai-review/analyze', async (req, res) => {
 
 // Status endpoint moved above to avoid route conflict
 
+interviewRoutes.attach(app);
+
 // Serve static files from build directory
 app.use(express.static(path.join(__dirname, 'build')));
 
@@ -584,7 +590,12 @@ const PORT = process.env.PORT || 5000;
 // before. A store that cannot be reached must never be the reason two people
 // cannot type.
 connectStore()
-  .then((redisStore) => otRooms.init(redisStore))
+  .then((redisStore) => {
+    // The same optional store, for the same reason: with one, an interview
+    // and its host survive a restart alongside the document.
+    interviews.use(redisStore);
+    return otRooms.init(redisStore);
+  })
   .then(() => {
   server.listen(PORT, '0.0.0.0', () => {
       console.log(`🚀 Server running on port ${PORT}`);

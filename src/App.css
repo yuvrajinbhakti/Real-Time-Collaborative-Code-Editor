@@ -59,32 +59,28 @@ footer a {
     transition: all 0.3s ease-in-out;
 }
 
-.joinBtn,
-.leaveBtn {
+.createBtn {
     background: #4aed88;
-    width: 100px;
-    margin-left: auto;
+    color: #10131a;
 }
 
-.joinBtn:hover,
-.leaveBtn:hover {
-    background: #2b824c;
+.createBtn:hover:not(:disabled) {
+    background: #37c56d;
+}
+
+.createBtn:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
 .createInfo {
     margin: 0 auto;
     margin-top: 20px;
+    font-size: 13px;
+    opacity: 0.7;
+    text-align: center;
 }
 
-.createNewBtn {
-    color: #4aed88;
-    text-decoration: none;
-    background-color: #1c1e29;
-    border-bottom: 1px solid #4aed88;
-    transition: all 0.3s ease-in-out;
-}
-
-.createNewBtn:hover,
 footer a:hover {
     color: #368654;
     border-color: #368654;

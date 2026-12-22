@@ -1,7 +1,7 @@
 /**
  * What the review service actually sends to Gemini.
  *
- * Run with `npm run test:services`. No key and no network: `fetch` is replaced, so
+ * Run with `npm run test:server`. No key and no network: `fetch` is replaced, so
  * this checks the request this service builds, not whether Google accepts it.
  * `node test-ai-review.js` with a real GEMINI_API_KEY is the check for that.
  *

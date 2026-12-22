@@ -24,7 +24,71 @@
 
 const ACTIONS = require('./src/Actions');
 const otRooms = require('./ot-rooms');
+const interviews = require('./interviews');
+const hostCookie = require('./host-cookie');
 const metrics = require('./services/metrics');
+const { LANGUAGES } = require('./src/languages');
+const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES } = require('./src/limits');
+
+/** The least time between two run messages of one kind from one socket. */
+const RUN_EVENT_GAP_MS = 250;
+
+/**
+ * Register a handler that cannot take the process down.
+ *
+ * A client can emit any event with any payload, including none. Every handler
+ * here destructures its payload, and destructuring `undefined` throws; thrown
+ * from a Socket.IO listener that is an uncaught exception, and from an async
+ * one an unhandled rejection. Either ends the process, and with it every room.
+ * So the payload is made an object before the handler sees it, and whatever the
+ * handler throws is logged and stops there.
+ *
+ * The handler is still called synchronously. `OPERATION` depends on that: the
+ * server's job is to put operations in an order, and a deferred call is an
+ * invitation to interleave two of them.
+ */
+function listen(socket, event, handler) {
+    const failed = (error) => console.error(`[socket] ${event} failed:`, error?.message);
+    socket.on(event, (payload) => {
+        const fields = payload !== null && typeof payload === 'object' ? payload : {};
+        try {
+            const pending = handler(fields);
+            if (typeof pending?.catch === 'function') pending.catch(failed);
+        } catch (error) {
+            failed(error);
+        }
+    });
+}
+
+function sameHost(origin, host) {
+    try {
+        return new URL(origin).host === host;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * A run result as it will be shown to the room, or null if it is not one.
+ *
+ * Only the fields listed are passed on, each checked for type, so a client
+ * cannot put anything into another client's panel but text of a bounded size.
+ * Who ran it is not among them: that comes from the server's own record.
+ */
+function cleanRun(result) {
+    if (result === null || typeof result !== 'object') return null;
+    const { language, status, output, durationMs } = result;
+    if (!interviews.isLanguage(language)) return null;
+    if (!RUN_STATUSES.includes(status)) return null;
+    if (typeof output !== 'string') return null;
+    return {
+        language,
+        status,
+        output: output.slice(0, MAX_RUN_OUTPUT),
+        truncated: result.truncated === true || output.length > MAX_RUN_OUTPUT,
+        durationMs: Number.isFinite(durationMs) ? Math.min(Math.max(Math.round(durationMs), 0), 600000) : 0,
+    };
+}
 
 /**
  * Wire an `io` instance for collaborative editing.
@@ -38,9 +102,37 @@ function attach(io) {
     // who is connected, and a second `io` would need its own.
     const userSocketMap = {};
 
+    /**
+     * Whether this socket's browser created the interview.
+     *
+     * Decided from the cookie the browser sent when the socket connected, and
+     * never from anything in a message: a role a client can state is a role a
+     * client can claim. The cookie is SameSite=Strict, so another site cannot
+     * cause it to be sent; the Origin check is the same rule enforced here as
+     * well, for the browser that does not apply it.
+     */
+    async function isHost(socket, roomId) {
+        const { cookie, origin, host } = socket.handshake.headers;
+        if (origin && !sameHost(origin, host)) return false;
+        return interviews.isHost(roomId, hostCookie.read(cookie, roomId));
+    }
+
+    /** Whether enough time has passed since this socket's last message of this kind. */
+    function spaced(socket, kind) {
+        const now = Date.now();
+        const last = socket.data[kind] ?? 0;
+        if (now - last < RUN_EVENT_GAP_MS) return false;
+        socket.data[kind] = now;
+        return true;
+    }
+
     function getAllConnectedClients(roomId) {
         return Array.from(io.sockets.adapter.rooms.get(roomId) || [])
-            .map((socketId) => ({ socketId, username: userSocketMap[socketId] }))
+            .map((socketId) => ({
+                socketId,
+                username: userSocketMap[socketId],
+                role: io.sockets.sockets.get(socketId)?.data.hosting?.has(roomId) ? 'host' : 'guest',
+            }))
             // A socket in the room with no username has either not finished joining
             // or is in the middle of leaving — `disconnecting` clears the name while
             // the socket is still a member. Either way it is not a person to draw,
@@ -50,13 +142,47 @@ function attach(io) {
             .filter((client) => Boolean(client.username));
     }
 
+    /** Send this socket the room as it stands, or tell it that could not be done. */
+    async function openRoom(socket, roomId, what) {
+        // Caught here rather than left to `listen`, because the client is
+        // waiting for a document and has to be told when none is coming.
+        try {
+            // A room with nothing saved opens with the starter for the language
+            // the interview is in. Without a store a room is forgotten when it
+            // empties, and an interviewer who picked Python and stepped out
+            // would come back to JavaScript's starter under Python's colours.
+            const { starter } = LANGUAGES[await interviews.languageOf(roomId)];
+            // Awaited because a cold room is read back from the store first.
+            // Only this path awaits; operations stay synchronous so nothing can
+            // interleave in the ordering.
+            socket.emit(ACTIONS.INIT, await otRooms.join(roomId, socket.id, userSocketMap[socket.id], starter));
+        } catch (error) {
+            console.error(`[ot] ${what} failed:`, error.message);
+            socket.emit(ACTIONS.OT_ERROR, { reason: 'could not open the room' });
+        }
+    }
+
     io.on('connection', (socket) => {
         console.log('🚀 Socket connected:', socket.id);
 
-        socket.on(ACTIONS.JOIN, ({ roomId, username }) => {
-            console.log(`👤 ${username} joining room ${roomId}`);
+        listen(socket, ACTIONS.JOIN, async ({ roomId, username }) => {
+            if (typeof roomId !== 'string' || roomId.length === 0 || roomId.length > MAX_ROOM_ID) return;
+            if (typeof username !== 'string' || username.length === 0 || username.length > MAX_NAME) return;
+
+            // Before the first await, so a SYNC that arrives while the role is
+            // being looked up still finds a name to record.
             userSocketMap[socket.id] = username;
             socket.join(roomId);
+
+            const [host, language, lastRun] = await Promise.all([
+                isHost(socket, roomId),
+                interviews.languageOf(roomId),
+                interviews.lastRunOf(roomId),
+            ]);
+            // An await happened; the socket may have gone in the meantime.
+            if (!socket.rooms.has(roomId)) return;
+            // Kept on the socket, so it goes when the socket does.
+            if (host) (socket.data.hosting ??= new Set()).add(roomId);
 
             // No document here. It is sent in reply to SYNC instead, because the
             // component that renders it mounts after the socket connects — sending
@@ -65,14 +191,41 @@ function attach(io) {
             // binding was already attached, which reported the replacement as an
             // edit and wiped the room.
 
-            const clients = getAllConnectedClients(roomId);
-            clients.forEach(({ socketId }) => {
-                io.to(socketId).emit(ACTIONS.JOINED, {
-                    clients,
-                    username,
-                    socketId: socket.id,
-                });
-            });
+            const joined = { clients: getAllConnectedClients(roomId), username, socketId: socket.id, language };
+            // Only the joiner needs the last run. Everybody else was here.
+            socket.emit(ACTIONS.JOINED, { ...joined, lastRun });
+            socket.to(roomId).emit(ACTIONS.JOINED, joined);
+        });
+
+        listen(socket, ACTIONS.LANGUAGE, async ({ roomId, language }) => {
+            if (!socket.rooms.has(roomId)) return;
+            if (!(await interviews.setLanguage(roomId, language))) return;
+            io.to(roomId).emit(ACTIONS.LANGUAGE, { language, by: userSocketMap[socket.id] });
+        });
+
+        /*
+         * Running code.
+         *
+         * Nothing is executed here. A participant's code runs in that
+         * participant's own browser, in a sandbox, when they press Run; these
+         * two messages only tell the rest of the room that it happened and what
+         * it printed. The server's part is to make sure what it passes on is
+         * text of a bounded size, from somebody actually in the room, at a rate
+         * a person could produce.
+         */
+        listen(socket, ACTIONS.RUN_STARTED, ({ roomId }) => {
+            if (!socket.rooms.has(roomId) || !spaced(socket, 'runStartedAt')) return;
+            socket.in(roomId).emit(ACTIONS.RUN_STARTED, { by: userSocketMap[socket.id] });
+        });
+
+        listen(socket, ACTIONS.RUN_RESULT, async ({ roomId, result }) => {
+            if (!socket.rooms.has(roomId)) return;
+            const run = cleanRun(result);
+            if (!run || !spaced(socket, 'runResultAt')) return;
+
+            const shown = { ...run, by: userSocketMap[socket.id], at: Date.now() };
+            socket.in(roomId).emit(ACTIONS.RUN_RESULT, shown);
+            await interviews.rememberRun(roomId, shown);
         });
 
         // The editor asks for the document when it is ready to receive it.
@@ -80,22 +233,7 @@ function attach(io) {
         // listens for it mounts after the socket connects, so the broadcast
         // could arrive before anything was listening and the editor stayed
         // empty. Asking is not subject to that ordering.
-        socket.on(ACTIONS.SYNC, async ({ roomId }) => {
-            // Wrapped because this handler is async: a rejection here is an
-            // unhandled promise rejection, which Node treats as fatal. One client
-            // asking for a room that cannot be loaded should not end the process
-            // for everybody else in every other room.
-            try {
-                // Awaited because a cold room is read back from the store first.
-                // Only this path awaits; operations stay synchronous so nothing can
-                // interleave in the ordering.
-                const opening = await otRooms.join(roomId, socket.id, userSocketMap[socket.id]);
-                socket.emit(ACTIONS.INIT, opening);
-            } catch (error) {
-                console.error('[ot] sync failed:', error.message);
-                socket.emit(ACTIONS.OT_ERROR, { reason: 'could not open the room' });
-            }
-        });
+        listen(socket, ACTIONS.SYNC, ({ roomId }) => openRoom(socket, roomId, 'sync'));
 
         /*
          * A reconnecting client asking what it missed.
@@ -105,13 +243,13 @@ function attach(io) {
          * when the socket died; this hands back just the operations after the
          * revision it reached, so it can rebase what it was holding and keep it.
          *
-         * Synchronous, unlike SYNC: a room that is already open is the only case
-         * this answers, and `catchUp` says `resync` for every other — including a
+         * `catchUp` is synchronous, unlike SYNC: a room that is already open is
+         * the only case it answers, and it says `resync` for every other — including a
          * revision the room has compacted past, and anything the client sends that
          * is not a revision this server issued. The fallback is the snapshot path,
          * so the worst outcome is the behaviour that existed before this route.
          */
-        socket.on(ACTIONS.RESYNC, async ({ roomId, revision }) => {
+        listen(socket, ACTIONS.RESYNC, async ({ roomId, revision }) => {
             const result = otRooms.catchUp(roomId, socket.id, revision);
 
             if (result.error) {
@@ -125,13 +263,7 @@ function attach(io) {
                 // already lost its unconfirmed work by this point, whether or not
                 // re-opening the room succeeds.
                 metrics.recordCatchUp('snapshot');
-                try {
-                    const opening = await otRooms.join(roomId, socket.id, userSocketMap[socket.id]);
-                    socket.emit(ACTIONS.INIT, opening);
-                } catch (error) {
-                    console.error('[ot] resync fallback failed:', error.message);
-                    socket.emit(ACTIONS.OT_ERROR, { reason: 'could not open the room' });
-                }
+                await openRoom(socket, roomId, 'resync fallback');
                 return;
             }
 
@@ -139,7 +271,7 @@ function attach(io) {
             socket.emit(ACTIONS.MISSED, { missed: result.missed, revision: result.revision });
         });
 
-        socket.on(ACTIONS.OPERATION, ({ roomId, message }) => {
+        listen(socket, ACTIONS.OPERATION, ({ roomId, message }) => {
             const startedAt = process.hrtime.bigint();
             const result = otRooms.operation(roomId, socket.id, message);
             const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
@@ -168,7 +300,7 @@ function attach(io) {
             socket.emit(ACTIONS.ACK, result.ack);
         });
 
-        socket.on(ACTIONS.CURSOR, ({ roomId, selection, revision }) => {
+        listen(socket, ACTIONS.CURSOR, ({ roomId, selection, revision }) => {
             const username = userSocketMap[socket.id];
             otRooms.cursor(roomId, socket.id, { selection, revision, username });
             socket.in(roomId).emit(ACTIONS.CURSOR, {

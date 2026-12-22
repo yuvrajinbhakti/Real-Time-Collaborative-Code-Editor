@@ -3,6 +3,9 @@ import Codemirror from 'codemirror';
 import 'codemirror/lib/codemirror.css';
 import 'codemirror/theme/dracula.css';
 import 'codemirror/mode/javascript/javascript';
+import 'codemirror/mode/python/python';
+import 'codemirror/mode/clike/clike';
+import 'codemirror/mode/go/go';
 import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
 import { Client } from 'ot-core/client';
@@ -10,7 +13,10 @@ import { collaborate } from 'ot-core/codemirror5';
 import { Presence, track } from 'ot-core/presence';
 import { attachHistory } from 'ot-core/undo';
 import ACTIONS from '../Actions';
+import languages from '../languages';
 import './remote-cursors.css';
+
+const { LANGUAGES } = languages;
 
 /**
  * The editor, now sending edits instead of documents.
@@ -35,8 +41,11 @@ function colourFor(id) {
     return `hsl(${Math.abs(hash) % 360} 85% 62%)`;
 }
 
-const Editor = ({ socket: socketProp, socketRef, roomId, onCodeChange, onRecent }) => {
+const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun, onCodeChange, onRecent }) => {
     const editorRef = useRef(null);
+    // The newest onRun, for a key binding that is installed once.
+    const onRunRef = useRef(onRun);
+    onRunRef.current = onRun;
     const clientRef = useRef(null);
     const presenceRef = useRef(null);
     const markersRef = useRef([]);
@@ -54,22 +63,54 @@ const Editor = ({ socket: socketProp, socketRef, roomId, onCodeChange, onRecent 
             editorRef.current = Codemirror.fromTextArea(
                 document.getElementById('realtimeEditor'),
                 {
-                    mode: { name: 'javascript', json: true },
                     theme: 'dracula',
                     autoCloseTags: true,
                     autoCloseBrackets: true,
                     lineNumbers: true,
+                    extraKeys: {
+                        'Ctrl-Enter': () => onRunRef.current?.(),
+                        'Cmd-Enter': () => onRunRef.current?.(),
+                    },
                 }
             );
         }
 
+        // What the page around the editor may do to the document. Replacing it
+        // goes through the editor as one ordinary change, so the collaborative
+        // binding sends it as an edit like any other: `setValue` here would
+        // also reset the cursor and the undo history.
+        if (apiRef) {
+            apiRef.current = {
+                replaceAll(text) {
+                    const cm = editorRef.current;
+                    if (!cm) return;
+                    // A line past the last one is clipped to the end of the document.
+                    cm.replaceRange(text, { line: 0, ch: 0 }, { line: cm.lineCount(), ch: 0 });
+                },
+            };
+        }
+
         return () => {
+            if (apiRef) apiRef.current = null;
             if (editorRef.current) {
                 editorRef.current.toTextArea();
                 editorRef.current = null;
             }
         };
-    }, []);
+    }, [apiRef]);
+
+    // Highlighting and indentation follow the room's language. The text does
+    // not: changing the mode never touches the document.
+    useEffect(() => {
+        const cm = editorRef.current;
+        const chosen = LANGUAGES[language];
+        if (!cm || !chosen) return;
+        cm.operation(() => {
+            cm.setOption('mode', chosen.mode);
+            cm.setOption('indentUnit', chosen.indentUnit);
+            cm.setOption('indentWithTabs', chosen.indentWithTabs);
+        });
+    }, [language]);
 
     // The collaborative half. Waits for the server's document rather than
     // assuming the editor starts empty, because a joiner arrives mid-session.
