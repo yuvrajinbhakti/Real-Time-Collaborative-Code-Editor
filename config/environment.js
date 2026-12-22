@@ -8,7 +8,9 @@ const config = {
 
   // Redis Configuration
   REDIS: {
-    URL: process.env.REDIS_URL || 'redis://localhost:6379',
+    // No default. A URL is only used when the deployment supplied one, and a
+    // made-up localhost URL here would be indistinguishable from a real one.
+    URL: process.env.REDIS_URL || '',
     HOST: process.env.REDIS_HOST || 'localhost',
     PORT: parseInt(process.env.REDIS_PORT) || 6379,
     PASSWORD: process.env.REDIS_PASSWORD || '',

@@ -12,25 +12,46 @@ class RedisService {
     this.maxRetries = 5;
   }
 
+  /**
+   * The arguments for `new Redis(...)`.
+   *
+   * REDIS_URL wins when it is set. It is what hosts hand out, and it carries
+   * the password, the database and (as `rediss://`) TLS in one value. This
+   * used to read REDIS_HOST only, while server.js treated either variable as
+   * "Redis is configured": a deployment given just a URL was told persistence
+   * was on and then dialled localhost.
+   *
+   * With a URL, the separate host, port, password and db settings are left
+   * out, so there is exactly one answer to where this connects.
+   */
+  connectionArgs() {
+    const options = {
+      retryDelayOnFailover: 100,
+      maxRetriesPerRequest: 3,
+      lazyConnect: true,
+      keepAlive: 30000,
+      connectTimeout: 10000,
+      commandTimeout: 5000,
+    };
+
+    if (config.REDIS.URL) {
+      return [config.REDIS.URL, options];
+    }
+
+    return [{
+      host: config.REDIS.HOST,
+      port: config.REDIS.PORT,
+      password: config.REDIS.PASSWORD || undefined,
+      db: config.REDIS.DB,
+      ...options,
+    }];
+  }
+
   async connect() {
     try {
-      const redisConfig = {
-        host: config.REDIS.HOST,
-        port: config.REDIS.PORT,
-        password: config.REDIS.PASSWORD || undefined,
-        db: config.REDIS.DB,
-        retryDelayOnFailover: 100,
-        maxRetriesPerRequest: 3,
-        lazyConnect: true,
-        keepAlive: 30000,
-        connectTimeout: 10000,
-        commandTimeout: 5000,
-      };
-
-      // Create Redis clients
-      this.client = new Redis(redisConfig);
-      this.publisher = new Redis(redisConfig);
-      this.subscriber = new Redis(redisConfig);
+      this.client = new Redis(...this.connectionArgs());
+      this.publisher = new Redis(...this.connectionArgs());
+      this.subscriber = new Redis(...this.connectionArgs());
 
       // Connection event handlers
       this.client.on('connect', () => {
