@@ -14,6 +14,9 @@
  *
  * The question limits are for one an interviewer writes themselves: a title
  * that fits on a line, and a prompt as long as a long question is.
+ *
+ * MAX_NOTES is what an interviewer can write about one candidate: several
+ * pages, and small enough to send whole each time it is saved.
  */
 module.exports = {
     MAX_ROOM_ID: 128,
@@ -22,4 +25,5 @@ module.exports = {
     RUN_STATUSES: ['ok', 'error', 'timeout'],
     MAX_QUESTION_TITLE: 120,
     MAX_QUESTION_PROMPT: 8000,
+    MAX_NOTES: 10000,
 };

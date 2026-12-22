@@ -2,6 +2,7 @@ import './InterviewPage.css';
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import InterviewRoom from '../components/InterviewRoom';
+import { interviewAddress, jsonOrNull } from '../api';
 import { MAX_NAME, rememberedName, rememberName } from '../session';
 
 /**
@@ -24,12 +25,9 @@ const InterviewPage = () => {
     useEffect(() => {
         let cancelled = false;
         setInterview(undefined);
-        fetch(`/api/interviews/${encodeURIComponent(roomId)}`)
-            .then((response) => (response.ok ? response.json() : null))
-            .catch(() => null)
-            .then((found) => {
-                if (!cancelled) setInterview(found);
-            });
+        jsonOrNull(interviewAddress(roomId)).then((found) => {
+            if (!cancelled) setInterview(found);
+        });
         return () => {
             cancelled = true;
         };

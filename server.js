@@ -132,7 +132,8 @@ console.log('🧹 AI Code Review periodic cleanup scheduled (every hour)');
 
 // Middleware setup
 pagePolicies.attach(app);
-app.use(express.json({ limit: '1mb' }));
+const jsonBody = express.json({ limit: '1mb' });
+app.use((req, res, next) => (interviewRoutes.readsOwnBody(req) ? next() : jsonBody(req, res, next)));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 const server = http.createServer(app);

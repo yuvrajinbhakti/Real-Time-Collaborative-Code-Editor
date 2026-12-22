@@ -65,14 +65,6 @@ function listen(socket, event, handler) {
     });
 }
 
-function sameHost(origin, host) {
-    try {
-        return new URL(origin).host === host;
-    } catch {
-        return false;
-    }
-}
-
 /**
  * A run result as it will be shown to the room, or null if it is not one.
  *
@@ -117,9 +109,9 @@ function attach(io) {
      * well, for the browser that does not apply it.
      */
     async function isHost(socket, roomId) {
-        const { cookie, origin, host } = socket.handshake.headers;
-        if (origin && !sameHost(origin, host)) return false;
-        return interviews.isHost(roomId, hostCookie.read(cookie, roomId));
+        const { headers } = socket.handshake;
+        if (!hostCookie.fromThisSite(headers)) return false;
+        return interviews.isHost(roomId, hostCookie.read(headers.cookie, roomId));
     }
 
     /** Whether enough time has passed since this socket's last message of this kind. */

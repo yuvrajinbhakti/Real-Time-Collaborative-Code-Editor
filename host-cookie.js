@@ -36,4 +36,22 @@ function read(header, roomId) {
   return undefined;
 }
 
-module.exports = { name, options, read };
+/**
+ * Whether a request or handshake with these headers was made by this site's
+ * own pages.
+ *
+ * SameSite=Strict already keeps the cookie off requests another site causes.
+ * This is the same rule enforced here as well, for the browser that does not
+ * apply it. No Origin header at all is something a browser's own navigation
+ * sends and a script on another site cannot arrange, so it passes.
+ */
+function fromThisSite({ origin, host }) {
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { name, options, read, fromThisSite };

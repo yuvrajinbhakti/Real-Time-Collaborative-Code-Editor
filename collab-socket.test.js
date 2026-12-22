@@ -4,7 +4,8 @@
  * Run with `npm run test:server`. The editing protocol has its own harnesses
  * (`test-convergence.mjs`, `chaos/`); this covers what sits around the text:
  * who is the host, which language the room is in, what question it was put,
- * and whose output everybody is looking at.
+ * whose output everybody is looking at, and what the interviewer wrote down
+ * where nobody else is.
  */
 
 const test = require('node:test');
@@ -16,7 +17,9 @@ const { io: connect } = require('socket.io-client');
 
 const ACTIONS = require('./src/Actions');
 const { LANGUAGES } = require('./src/languages');
-const { MAX_QUESTION_PROMPT } = require('./src/limits');
+const { MAX_QUESTION_PROMPT, MAX_NOTES } = require('./src/limits');
+const interviews = require('./interviews');
+const notes = require('./notes');
 const questions = require('./questions');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
@@ -362,6 +365,137 @@ test("a room that has emptied reopens with the question's starter for its langua
   next.socket.emit(ACTIONS.SYNC, { roomId });
   assert.equal((await opened).document, question.starters.python);
   assert.notEqual(question.starters.python, LANGUAGES.python.starter);
+});
+
+const notesAt = (roomId) => `${base}/api/interviews/${roomId}/notes`;
+const putNotes = (roomId, body, headers = {}) =>
+  fetch(notesAt(roomId), {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+test('the host keeps notes, and gets back what was kept', async () => {
+  const { roomId, cookie } = await createInterview();
+  const written = { text: 'Reached for a hash map at once.\r\nNo tests.', ratings: { code: 3, testing: 1 }, verdict: 'no' };
+
+  const empty = await fetch(notesAt(roomId), { headers: { cookie } });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await empty.json(), { notes: { text: '', ratings: {}, verdict: null } });
+
+  const saved = await putNotes(roomId, written, { cookie });
+  assert.equal(saved.status, 204);
+  assert.ok(saved.headers.get('set-cookie').includes('HttpOnly'), 'saving counts as use and renews the cookie');
+
+  const read = await (await fetch(notesAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(read, { notes: { ...written, text: 'Reached for a hash map at once.\nNo tests.' } });
+
+  // What the server holds between requests is ciphertext.
+  const held = await interviews.sealedNotesOf(roomId);
+  for (const word of ['hash map', 'No tests', 'testing']) assert.ok(!held.includes(word));
+
+  assert.equal((await putNotes(roomId, { text: '', ratings: {}, verdict: null }, { cookie })).status, 204);
+  assert.equal(await interviews.sealedNotesOf(roomId), null);
+});
+
+test('nobody but the host of this interview can read or write its notes', async () => {
+  const { roomId, cookie } = await createInterview();
+  const other = await createInterview();
+  const guess = { cookie: cookie.replace(/=.*/, '=guess') };
+  assert.equal((await putNotes(roomId, { text: 'Mine.' }, { cookie })).status, 204);
+
+  for (const headers of [{}, { cookie: other.cookie }, guess]) {
+    const read = await fetch(notesAt(roomId), { headers });
+    assert.equal(read.status, 403);
+    assert.equal('notes' in (await read.json()), false);
+
+    const write = await putNotes(roomId, { text: 'Overwritten.' }, headers);
+    assert.equal(write.status, 403);
+  }
+  // A request another site caused is refused even with the right cookie on it.
+  assert.equal((await putNotes(roomId, { text: 'Overwritten.' }, { cookie, origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await putNotes(roomId, { text: 'Mine, still.' }, { cookie, origin: base })).status, 204);
+
+  const read = await (await fetch(notesAt(roomId), { headers: { cookie } })).json();
+  assert.equal(read.notes.text, 'Mine, still.');
+
+  const unknown = '3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e';
+  assert.equal((await fetch(notesAt(unknown), { headers: { cookie } })).status, 404);
+  assert.equal((await putNotes(unknown, { text: 'x' }, { cookie })).status, 404);
+});
+
+test('what is not notes is refused, and what was there stays', async () => {
+  const { roomId, cookie } = await createInterview();
+  const kept = async () => (await (await fetch(notesAt(roomId), { headers: { cookie } })).json()).notes.text;
+  assert.equal((await putNotes(roomId, { text: 'Kept.' }, { cookie })).status, 204);
+
+  const refused = [
+    [{ text: 'x'.repeat(MAX_NOTES + 1) }, 400],
+    [{ ratings: { 'no-such-criterion': 3 } }, 400],
+    [{ ratings: { code: 9 } }, 400],
+    [{ verdict: 'maybe' }, 400],
+    ['{"text": "unfinished', 400],
+    ['"just a string"', 400],
+    [{ text: 'x'.repeat(70 * 1024) }, 413],
+  ];
+  for (const [body, status] of refused) {
+    const response = await putNotes(roomId, body, { cookie });
+    assert.equal(response.status, status, JSON.stringify(body).slice(0, 50));
+    assert.equal(typeof (await response.json()).message, 'string');
+  }
+  assert.equal(await kept(), 'Kept.');
+
+  // A body nothing reads would otherwise look like empty notes, and empty
+  // notes are a request to keep none.
+  const unread = [
+    { 'content-type': 'text/plain' },
+    { 'content-type': 'application/x-www-form-urlencoded' },
+  ];
+  for (const headers of unread) {
+    const response = await putNotes(roomId, 'text=', { cookie, ...headers });
+    assert.equal(response.status, 415, headers['content-type']);
+  }
+  const noBody = await fetch(notesAt(roomId), { method: 'PUT', headers: { cookie } });
+  assert.equal(noBody.status, 415);
+  assert.equal(await kept(), 'Kept.');
+});
+
+test('who is asking is settled before anything they sent is read', async () => {
+  const { roomId } = await createInterview();
+
+  for (const body of ['{"text": "unfinished', { text: 'x'.repeat(70 * 1024) }, { verdict: 'maybe' }]) {
+    assert.equal((await putNotes(roomId, body)).status, 403);
+  }
+});
+
+test('notes that are kept but will not open are an error, not an empty page to write over', async () => {
+  const { roomId, cookie } = await createInterview();
+  const other = await createInterview();
+  const foreign = notes.seal(notes.clean({ text: 'Sealed for somebody else.' }), 'another-secret', other.roomId);
+  assert.equal(await interviews.keepSealedNotes(roomId, foreign), true);
+
+  const read = await fetch(notesAt(roomId), { headers: { cookie } });
+  assert.equal(read.status, 500);
+  assert.equal('notes' in (await read.json()), false);
+  assert.equal(await interviews.sealedNotesOf(roomId), foreign);
+});
+
+test('notes never reach the room', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const guest = await join(roomId, 'sam');
+  const heard = [];
+  guest.socket.onAny((event, ...payload) => heard.push(JSON.stringify([event, payload])));
+
+  assert.equal((await putNotes(roomId, { text: 'Would not hire: zebra-crossing.', verdict: 'strong-no' }, { cookie })).status, 204);
+  host.socket.emit(ACTIONS.LANGUAGE, { roomId, language: 'python' });
+  const late = await join(roomId, 'lee');
+  await quiet();
+
+  const everything = JSON.stringify([heard, late.joined, await (await fetch(`${base}/api/interviews/${roomId}`)).json()]);
+  for (const word of ['zebra', 'strong-no', 'notes']) assert.ok(!everything.includes(word), `the room was sent "${word}"`);
+  assert.ok(heard.length > 0);
 });
 
 test('messages with nothing in them do not take the server down', async () => {

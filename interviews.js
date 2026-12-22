@@ -2,7 +2,8 @@
  * What an interview is, apart from its document.
  *
  * `ot-rooms.js` owns the text. This owns the facts around it: who created the
- * interview, which language it is in, and what question it was put. They are kept apart because they
+ * interview, which language it is in, what question it was put, and what the
+ * interviewer wrote down. They are kept apart from the text because they
  * have different lifetimes. A room's document leaves memory when the last
  * person does; an interview has to outlive that, because the ordinary case is
  * an interviewer who creates one, copies the link, and closes the tab until the
@@ -34,6 +35,7 @@ const crypto = require('crypto');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
 const { MAX_ROOM_ID } = require('./src/limits');
 const questions = require('./questions');
+const notes = require('./notes');
 // An interview is kept for as long as its document is.
 const { TTL_SECONDS } = require('./ot-store');
 
@@ -69,6 +71,7 @@ const CREATED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @property {number} touchedAt
  * @property {string} language
  * @property {object|null} question   as `questions.choice` keeps it: a bank id, or the host's own text
+ * @property {string|null} notes      the host's notes as `notes.seal` gives them: ciphertext this module cannot read
  * @property {object|null} lastRun    memory only: output is not worth a store write
  */
 
@@ -86,6 +89,7 @@ const newEntry = (now, fields = {}) => ({
   touchedAt: now,
   language: DEFAULT_LANGUAGE,
   question: null,
+  notes: null,
   lastRun: null,
   ...fields,
 });
@@ -108,6 +112,7 @@ async function save(roomId, entry) {
         hostSeenAt: entry.hostSeenAt,
         language: entry.language,
         question: entry.question,
+        notes: entry.notes,
       }),
       TTL_SECONDS
     );
@@ -131,6 +136,7 @@ async function load(roomId) {
       // Checked again on the way back in. A question since removed from the
       // bank comes back as no question.
       question: questions.choice(parsed.question),
+      notes: notes.isSealed(parsed.notes) ? parsed.notes : null,
     });
   } catch {
     return null;
@@ -281,6 +287,30 @@ async function setQuestion(roomId, input) {
   return { question: questions.resolve(kept) };
 }
 
+/**
+ * The host's notes, sealed, or null if there are none.
+ *
+ * Sealed is how they arrive and how they leave. Opening them takes the host
+ * secret, which this module is shown only long enough to compare with a hash,
+ * so who is asking is the caller's business here too.
+ */
+async function sealedNotesOf(roomId) {
+  return (await created(roomId))?.notes ?? null;
+}
+
+/**
+ * @returns {Promise<boolean>} whether they were kept: there was an interview
+ *   to keep them on, and they were sealed notes or null
+ */
+async function keepSealedNotes(roomId, sealed) {
+  const entry = await created(roomId);
+  if (!entry || (sealed !== null && !notes.isSealed(sealed))) return false;
+  entry.notes = sealed;
+  entry.touchedAt = Date.now();
+  await save(roomId, entry);
+  return true;
+}
+
 async function rememberRun(roomId, run) {
   const entry = await entryFor(roomId);
   if (entry) entry.lastRun = run;
@@ -297,6 +327,8 @@ module.exports = {
   rememberRun,
   questionOf,
   setQuestion,
+  sealedNotesOf,
+  keepSealedNotes,
   isLanguage,
   HOST_IDLE_MS,
 };

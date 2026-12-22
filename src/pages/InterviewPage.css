@@ -279,6 +279,146 @@
     line-height: 1.5;
 }
 
+/* The interviewer's notes: beside the work, on the far side from the question. */
+.iv-notes {
+    flex: none;
+    width: min(340px, 34%);
+    display: flex;
+    flex-direction: column;
+    background: #1c1e29;
+    border-left: 1px solid #343746;
+    font-size: 14px;
+}
+
+/* `display: flex` above would otherwise outrank the attribute. */
+.iv-notes[hidden] {
+    display: none;
+}
+
+.iv-notesHead,
+.iv-notesFoot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+}
+
+.iv-notesHead {
+    align-items: flex-start;
+    border-bottom: 1px solid #343746;
+}
+
+.iv-notesFoot {
+    flex-wrap: wrap;
+    border-top: 1px solid #343746;
+}
+
+.iv-notesTitle {
+    margin: 0;
+    font-size: 15px;
+}
+
+.iv-notesPrivate {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: #f1c75b;
+}
+
+.iv-notesMessage {
+    margin: 12px;
+    line-height: 1.5;
+    opacity: 0.8;
+}
+
+.iv-notesBody {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px;
+    overflow-y: auto;
+}
+
+/* Takes the room there is, but never less than a few lines: the scorecard
+   below it scrolls rather than squeezing it shut. Named this fully to outrank
+   the dialog's textarea rule, which shrinks to fit. */
+.iv-notes textarea.iv-notesText {
+    flex: 1 0 140px;
+    font-family: inherit;
+    font-size: 14px;
+}
+
+.iv-criterion {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.iv-criterion.is-verdict {
+    flex-direction: column;
+    align-items: stretch;
+    padding-top: 12px;
+    border-top: 1px solid #343746;
+}
+
+.iv-criterionName {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    font-weight: 600;
+}
+
+.iv-criterionGiven {
+    font-size: 12px;
+    font-weight: 400;
+    opacity: 0.7;
+}
+
+.iv-choices {
+    flex: none;
+    display: flex;
+    gap: 4px;
+}
+
+.iv-criterion.is-verdict .iv-choices {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+}
+
+.iv-choice {
+    min-width: 30px;
+    padding: 5px 6px;
+    border: 1px solid #454a5f;
+    border-radius: 6px;
+    background: #14161f;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.iv-choice:hover {
+    background: #2a2d3c;
+}
+
+.iv-choice[aria-pressed='true'] {
+    border-color: #4aed88;
+    background: #4aed88;
+    color: #10131a;
+    font-weight: 600;
+}
+
+.iv-notesStatus {
+    flex: 1;
+    min-width: 120px;
+    font-size: 12px;
+    opacity: 0.75;
+}
+
 /* Choosing a question. */
 .iv-dialogBackdrop {
     position: fixed;
@@ -332,7 +472,8 @@
     gap: 8px;
 }
 
-.iv-button[aria-pressed='true'] {
+.iv-button[aria-pressed='true'],
+.iv-button[aria-expanded='true'] {
     border-color: #4aed88;
     color: #4aed88;
 }
@@ -376,6 +517,7 @@
 }
 
 .iv-bankItem:focus-visible,
+.iv-choice:focus-visible,
 .iv-input:focus-visible {
     outline: 2px solid #4aed88;
     outline-offset: 1px;
@@ -492,7 +634,9 @@ textarea.iv-input {
 }
 
 .iv-outputStatus.is-error,
-.iv-outputStatus.is-timeout {
+.iv-outputStatus.is-timeout,
+.iv-notesStatus.is-failed,
+.iv-notesStatus.is-refused {
     opacity: 1;
     color: #ff9c8a;
 }
@@ -617,6 +761,13 @@ textarea.iv-input {
 
     .iv-barEnd {
         margin-left: 0;
+    }
+
+    .iv-notes {
+        width: auto;
+        max-height: 45vh;
+        border-left: 0;
+        border-top: 1px solid #343746;
     }
 
     .iv-bar {

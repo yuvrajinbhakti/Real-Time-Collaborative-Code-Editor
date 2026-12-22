@@ -10,6 +10,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const notes = require('./notes');
+
 const MODULE = require.resolve('./interviews');
 
 function fresh() {
@@ -181,6 +183,47 @@ test('with a store, a restarted process finds the question, and distrusts one it
   const later = fresh();
   later.use(store);
   assert.equal(await later.questionOf(roomId), null);
+  assert.equal((await later.find(roomId)).roomId, roomId);
+});
+
+test('notes are kept sealed, and only sealed', async () => {
+  const interviews = fresh();
+  const { roomId, hostSecret } = await interviews.create();
+  assert.equal(await interviews.sealedNotesOf(roomId), null);
+
+  const sealed = notes.seal(notes.clean({ text: 'Strong on recursion.' }), hostSecret, roomId);
+  assert.equal(await interviews.keepSealedNotes(roomId, sealed), true);
+  assert.equal(await interviews.sealedNotesOf(roomId), sealed);
+
+  for (const plain of ['Strong on recursion.', '{"text":"x"}', { text: 'x' }, undefined, 42]) {
+    assert.equal(await interviews.keepSealedNotes(roomId, plain), false, `kept ${JSON.stringify(plain)}`);
+  }
+  assert.equal(await interviews.sealedNotesOf(roomId), sealed);
+
+  assert.equal(await interviews.keepSealedNotes(roomId, null), true);
+  assert.equal(await interviews.sealedNotesOf(roomId), null);
+  assert.equal(await interviews.keepSealedNotes('e2e-anything', sealed), false);
+});
+
+test('with a store, the notes survive a restart and the store never holds a word of them', async () => {
+  const store = fakeStore();
+  const before = fresh();
+  before.use(store);
+  const { roomId, hostSecret } = await before.create();
+  const written = notes.clean({ text: 'Strong on recursion.', ratings: { code: 4 }, verdict: 'strong-yes' });
+  await before.keepSealedNotes(roomId, notes.seal(written, hostSecret, roomId));
+
+  const record = store.data.get(`interview:${roomId}`);
+  for (const word of ['recursion', 'strong-yes', hostSecret]) assert.ok(!record.includes(word), `the store holds "${word}"`);
+
+  const after = fresh();
+  after.use(store);
+  assert.deepEqual(notes.open(await after.sealedNotesOf(roomId), hostSecret, roomId), written);
+
+  store.data.set(`interview:${roomId}`, JSON.stringify({ ...JSON.parse(record), notes: 'Strong on recursion.' }));
+  const later = fresh();
+  later.use(store);
+  assert.equal(await later.sealedNotesOf(roomId), null);
   assert.equal((await later.find(roomId)).roomId, roomId);
 });
 

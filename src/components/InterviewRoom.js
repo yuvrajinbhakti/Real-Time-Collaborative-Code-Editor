@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import ACTIONS from '../Actions';
+import { interviewAddress } from '../api';
 import languages from '../languages';
 import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
 import Client from './Client';
 import Editor from './Editor';
+import NotesPanel, { NOTES_PANEL_ID } from './NotesPanel';
 import OutputPanel from './OutputPanel';
 import QuestionPanel from './QuestionPanel';
 import QuestionPicker from './QuestionPicker';
@@ -39,6 +41,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const [question, setQuestion] = useState(null);
     const [questionShown, setQuestionShown] = useState(true);
     const [picking, setPicking] = useState(false);
+    const [notesShown, setNotesShown] = useState(false);
+    const notesToggleRef = useRef(null);
 
     // For the socket handlers below, which are installed once and would
     // otherwise go on seeing the language the room opened in.
@@ -58,6 +62,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         codeRef.current = code;
     }, []);
     const closePicker = useCallback(() => setPicking(false), []);
+    // The panel's own Hide button goes with the panel, so the keyboard is put
+    // back on the button that opens it rather than left nowhere.
+    const hideNotes = useCallback(() => {
+        setNotesShown(false);
+        notesToggleRef.current?.focus();
+    }, []);
 
     useEffect(() => {
         let created = null;
@@ -148,7 +158,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     useEffect(() => {
         if (!isHost) return undefined;
         const timer = setInterval(() => {
-            fetch(`/api/interviews/${encodeURIComponent(roomId)}`).catch(() => {});
+            fetch(interviewAddress(roomId)).catch(() => {});
         }, HOST_KEEPALIVE_MS);
         return () => clearInterval(timer);
     }, [isHost, roomId]);
@@ -329,6 +339,17 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 {question ? 'Change question' : 'Choose a question'}
                             </button>
                         )}
+                        {isHost && (
+                            <button
+                                ref={notesToggleRef}
+                                className="iv-button"
+                                aria-expanded={notesShown}
+                                aria-controls={NOTES_PANEL_ID}
+                                onClick={() => setNotesShown((shown) => !shown)}
+                            >
+                                Notes
+                            </button>
+                        )}
                     </div>
                 </div>
                 <div className="iv-body">
@@ -350,6 +371,16 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         </div>
                         <OutputPanel run={run} running={running} language={language} />
                     </div>
+                    {/* Not in a guest's page at all, shown or hidden. */}
+                    {isHost && (
+                        <NotesPanel
+                            roomId={roomId}
+                            shown={notesShown}
+                            question={question?.title}
+                            language={LANGUAGES[language].label}
+                            onHide={hideNotes}
+                        />
+                    )}
                 </div>
             </main>
 

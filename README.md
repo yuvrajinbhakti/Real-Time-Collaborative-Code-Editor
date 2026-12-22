@@ -111,8 +111,19 @@ else.
   tends to name the approach; and the server decides who may choose from the
   cookie, not from anything the page says.
 
+- **Notes.** The interviewer has a panel the candidate's page does not contain:
+  free text, a 1 to 4 rating on four criteria, and a verdict, saved as they are
+  typed and copied out as plain text when the interview is over. They travel
+  over HTTP to routes that answer only the interviewer's cookie, never over the
+  room's socket. The server keeps them encrypted (AES-256-GCM) under a key
+  derived from the secret in that cookie, which it never writes down, so what
+  is in Redis is ciphertext with nothing beside it that opens it. The running
+  server does see the secret: with each request from the interviewer, and for
+  as long as their socket is open. Nothing of the notes is logged or kept in
+  the browser's storage.
+
 ```bash
-npm run test:server    # roles, language, questions and run relay, against a real socket server
+npm run test:server    # roles, language, questions, notes and run relay, against a real socket server
 ```
 
 ## AI code review
@@ -219,6 +230,15 @@ is not built.
 repository, so adding a question is a commit. One you write during an interview
 lasts as long as that interview; keeping your own set needs accounts. Java, C++
 and Go get the question but not a starter written for it.
+
+**Notes go when the interview does.** The record is kept a week with Redis and
+until the next restart without it, but the notes on it can be read only by the
+browser that created the interview, and only while it is still the
+interviewer: an open interview page keeps that alive, and an hour after the
+last one closes it is gone for good. Copy the summary out before you close
+the tab. What you type in the notes box is shown as you type
+it; the panel starts closed and hides with one click, which is the protection
+there is against a shared screen.
 
 **Python is started before you ask.** Every run gets a fresh interpreter, so
 that one run cannot leave anything behind for the next, and starting one takes

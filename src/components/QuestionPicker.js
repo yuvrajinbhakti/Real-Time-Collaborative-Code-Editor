@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import { interviewAddress, jsonOrNull } from '../api';
 import limits from '../limits';
 import QuestionMeta from './QuestionMeta';
 import QuestionText from './QuestionText';
@@ -33,12 +34,9 @@ const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose }) => 
 
     useEffect(() => {
         let cancelled = false;
-        fetch(`/api/interviews/${encodeURIComponent(roomId)}/questions`)
-            .then((response) => (response.ok ? response.json() : null))
-            .catch(() => null)
-            .then((found) => {
-                if (!cancelled) setBank(found?.questions ?? null);
-            });
+        jsonOrNull(interviewAddress(roomId, '/questions')).then((found) => {
+            if (!cancelled) setBank(found?.questions ?? null);
+        });
         return () => {
             cancelled = true;
         };
