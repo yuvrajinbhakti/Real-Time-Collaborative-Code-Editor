@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import ACTIONS from '../Actions';
 import { interviewAddress } from '../api';
+import { reportAttention } from '../attention';
 import languages from '../languages';
 import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
@@ -10,6 +11,7 @@ import Client from './Client';
 import Editor from './Editor';
 import NotesPanel, { NOTES_PANEL_ID } from './NotesPanel';
 import OutputPanel from './OutputPanel';
+import Playback from './Playback';
 import QuestionPanel from './QuestionPanel';
 import QuestionPicker from './QuestionPicker';
 import SimpleAIReview from './SimpleAIReview';
@@ -43,6 +45,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const [picking, setPicking] = useState(false);
     const [notesShown, setNotesShown] = useState(false);
     const notesToggleRef = useRef(null);
+    const [watching, setWatching] = useState(false);
+    const playbackToggleRef = useRef(null);
 
     // For the socket handlers below, which are installed once and would
     // otherwise go on seeing the language the room opened in.
@@ -67,6 +71,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const hideNotes = useCallback(() => {
         setNotesShown(false);
         notesToggleRef.current?.focus();
+    }, []);
+    const closePlayback = useCallback(() => {
+        setWatching(false);
+        playbackToggleRef.current?.focus();
     }, []);
 
     useEffect(() => {
@@ -162,6 +170,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         }, HOST_KEEPALIVE_MS);
         return () => clearInterval(timer);
     }, [isHost, roomId]);
+
+    // Everybody's browser says when its tab is left; the server keeps it only
+    // for those who are not the interviewer. The page says so, below.
+    useEffect(() => (socket ? reportAttention(socket, roomId) : undefined), [socket, roomId]);
 
     // Whoever presses Run should not be the one who waits for Python to start,
     // and anybody here might press it.
@@ -259,6 +271,9 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     };
 
     const absent = recent.filter((person) => !clients.some((client) => client.username === person.username));
+    const recordedNotice = isHost
+        ? 'Playback shows how the code was written, what was pasted, and when a candidate left the page. Everybody here is told.'
+        : 'The interviewer can replay how the code was written, and sees what was pasted and when this page was left.';
     const runnable = LANGUAGES[language].runnable;
 
     return (
@@ -271,6 +286,11 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         <Client key={client.socketId} username={client.username} isHost={client.role === 'host'} />
                     ))}
                 </div>
+                {/* Said to everybody, always: nobody is recorded without being told. */}
+                <p className="iv-recorded">
+                    <span className="iv-recordedMark">Recorded</span>
+                    <span className="iv-recordedDetail">{recordedNotice}</span>
+                </p>
                 {/* Only rendered when the server persists rooms, and only for
                     people who are not already in the list above. */}
                 {absent.length > 0 && (
@@ -340,6 +360,11 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                             </button>
                         )}
                         {isHost && (
+                            <button ref={playbackToggleRef} className="iv-button" onClick={() => setWatching(true)}>
+                                Playback
+                            </button>
+                        )}
+                        {isHost && (
                             <button
                                 ref={notesToggleRef}
                                 className="iv-button"
@@ -352,6 +377,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         )}
                     </div>
                 </div>
+                {/* The same sentence as in the sidebar, for a screen too narrow
+                    to have room for it there. Somebody whose name is remembered
+                    never sees the way in, so this is where they are told. */}
+                <p className="iv-recordedStrip">{recordedNotice}</p>
                 <div className="iv-body">
                     {question && questionShown && (
                         <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
@@ -393,6 +422,9 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     onClose={closePicker}
                 />
             )}
+
+            {/* Asked again by the server when it opens: the recording is the host's alone. */}
+            {isHost && watching && <Playback roomId={roomId} language={language} onClose={closePlayback} />}
 
             {showReview && (
                 <div className="aiResultsWrap">

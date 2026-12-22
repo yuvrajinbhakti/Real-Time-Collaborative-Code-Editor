@@ -26,6 +26,11 @@ const ACTIONS = {
     RUN_STARTED: 'run-started', // somebody pressed Run, in their own browser
     RUN_RESULT: 'run-result', // what that run printed, as text, for everyone else
     QUESTION: 'question', // host -> server: put this question to the room, answered yes or no; server -> everyone: it is
+
+    // What a browser says about itself, for the recording the interviewer can
+    // watch back. Client -> server only: nobody else in the room is sent them.
+    PASTE: 'paste', // text was pasted into the editor, and how much
+    ATTENTION: 'attention', // the tab or window was left, or come back to
 };
 
 module.exports = ACTIONS;

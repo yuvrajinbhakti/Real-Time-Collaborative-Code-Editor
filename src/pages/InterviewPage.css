@@ -662,6 +662,207 @@ textarea.iv-input {
     word-break: break-word;
 }
 
+/* That the interview is recorded, where everybody in it can read it. */
+.iv-recorded {
+    margin: 18px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.iv-recordedMark {
+    display: inline-block;
+    margin-bottom: 4px;
+    padding: 1px 6px;
+    border: 1px solid #ff9c8a;
+    border-radius: 4px;
+    font-weight: 600;
+    color: #ff9c8a;
+}
+
+.iv-recordedDetail {
+    display: block;
+    opacity: 0.7;
+}
+
+/* Shown only where the sidebar has no room for the sentence. */
+.iv-recordedStrip {
+    display: none;
+}
+
+.iv-gateNote {
+    max-width: 340px;
+    margin: 14px 0 0;
+    font-size: 13px;
+    line-height: 1.45;
+    opacity: 0.75;
+}
+
+/* Watching the recording back. */
+.iv-dialog.is-wide {
+    width: min(1180px, 100%);
+    height: min(780px, 100%);
+}
+
+.iv-replaySummary {
+    margin: 4px 0 0;
+    font-size: 13px;
+    opacity: 0.75;
+}
+
+.iv-replayCode {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* App.css gives every editor the height of the old full-page one. This one
+   has only the room the dialog leaves it. */
+.iv-replayCode .CodeMirror {
+    height: 100%;
+    min-height: 0;
+    padding-top: 8px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+/* What the step being shown put in, and where one took something out. */
+.iv-replayFresh {
+    background: rgba(74, 237, 136, 0.22);
+    border-bottom: 1px solid #4aed88;
+}
+
+.iv-replayCaret {
+    display: inline-block;
+    width: 0;
+    height: 1.1em;
+    margin: 0 -1px;
+    border-left: 2px solid #ff9c8a;
+    vertical-align: text-bottom;
+}
+
+.iv-replayList {
+    flex: none;
+    width: 320px;
+    margin: 0;
+    padding: 8px;
+    overflow-y: auto;
+    list-style: none;
+    border-left: 1px solid #343746;
+}
+
+.iv-replayItem {
+    width: 100%;
+    display: flex;
+    gap: 10px;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-left-width: 3px;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    opacity: 0.7;
+}
+
+.iv-replayItem.is-flagged {
+    border-left-color: #f1c75b;
+    opacity: 1;
+}
+
+.iv-replayItem:hover {
+    background: #2a2d3c;
+}
+
+.iv-replayItem:focus-visible {
+    outline: 2px solid #4aed88;
+    outline-offset: 1px;
+}
+
+.iv-replayItem[aria-current='true'] {
+    background: #2a2d3c;
+    opacity: 1;
+}
+
+.iv-replayWhen,
+.iv-replayClock {
+    font-variant-numeric: tabular-nums;
+}
+
+.iv-replayWhen {
+    flex: none;
+    min-width: 40px;
+    opacity: 0.65;
+}
+
+.iv-dialogFoot.is-replay {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+}
+
+.iv-replayControls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.iv-replayClock {
+    font-size: 13px;
+    opacity: 0.85;
+}
+
+.iv-replayTrack input {
+    display: block;
+    width: 100%;
+    margin: 0;
+    accent-color: #4aed88;
+}
+
+.iv-replayTrack input:focus-visible {
+    outline: 2px solid #4aed88;
+    outline-offset: 3px;
+}
+
+/* Inset by half a thumb, so a mark sits over the place the thumb stops for it. */
+.iv-replayMarks {
+    position: relative;
+    height: 10px;
+    margin: 0 8px 3px;
+}
+
+.iv-replayMark {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    min-width: 3px;
+    border-radius: 1px;
+}
+
+.iv-replayMark.is-paste {
+    background: #f1c75b;
+}
+
+.iv-replayMark.is-bulk {
+    border: 1px solid #f1c75b;
+}
+
+.iv-replayMark.is-away {
+    background: rgba(255, 156, 138, 0.7);
+}
+
+.iv-replayNote {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: 0.65;
+}
+
 /* People who have used this room before but are not here now. Only rendered
    when the server has a store behind it; without one there is nothing to show
    and the whole block is absent rather than an empty heading. */
@@ -722,8 +923,31 @@ textarea.iv-input {
 
     .iv-logo,
     .iv-sideHeading,
+    .iv-recordedDetail,
     .recentList {
         display: none;
+    }
+
+    .iv-recordedStrip {
+        display: block;
+        flex: none;
+        margin: 0;
+        padding: 6px 12px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #c9cbd6;
+        background: #1c1e29;
+        border-bottom: 1px solid #343746;
+    }
+
+    /* The strip has room for the word; the sentence is under the bar. */
+    .iv-recorded {
+        flex: none;
+        margin: 0;
+    }
+
+    .iv-recordedMark {
+        margin: 0;
     }
 
     .iv-people {
@@ -783,5 +1007,12 @@ textarea.iv-input {
         max-height: 38%;
         border-right: 0;
         border-bottom: 1px solid #343746;
+    }
+
+    .iv-replayList {
+        width: auto;
+        max-height: 34%;
+        border-left: 0;
+        border-top: 1px solid #343746;
     }
 }

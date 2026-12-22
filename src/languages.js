@@ -128,4 +128,7 @@ const DEFAULT_LANGUAGE = 'javascript';
  */
 const starterFor = (language, question) => question?.starters?.[language] ?? LANGUAGES[language].starter;
 
-module.exports = { LANGUAGES, DEFAULT_LANGUAGE, starterFor };
+/** Every text the editor may put in by itself while a question is set: its starter in each language. */
+const startersFor = (question) => Object.keys(LANGUAGES).map((language) => starterFor(language, question));
+
+module.exports = { LANGUAGES, DEFAULT_LANGUAGE, starterFor, startersFor };

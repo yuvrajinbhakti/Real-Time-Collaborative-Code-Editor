@@ -72,6 +72,12 @@ const InterviewPage = () => {
                 <button type="submit" className="btn createBtn" disabled={!draft.trim()}>
                     Join
                 </button>
+                {interview.role !== 'host' && (
+                    <p className="iv-gateNote">
+                        This interview is recorded for the interviewer: how the code is written, what is pasted
+                        into it, and when this page is left.
+                    </p>
+                )}
             </form>
         );
     }

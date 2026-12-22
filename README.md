@@ -121,9 +121,20 @@ else.
   server does see the secret: with each request from the interviewer, and for
   as long as their socket is open. Nothing of the notes is logged or kept in
   the browser's storage.
+- **Playback.** The interviewer can watch back how the code was written: every
+  edit in the order the server accepted it, on a track that can be dragged or
+  played at up to sixteen times the speed, with quiet stretches skipped. Three
+  things are pointed out on it. A paste, and time away from the page, are what
+  a participant's browser reported. Fifty characters or more arriving in one
+  edit is what the server saw, and is listed whether or not any browser
+  mentioned it; the starter that comes with a language or a question is the
+  one exception, and it is the server that says which text that is. Everybody
+  in the room is told it is recorded, on the way in and for as long as they are
+  there; the interviewer's own attention is not recorded. Only the
+  interviewer's cookie can read a recording.
 
 ```bash
-npm run test:server    # roles, language, questions, notes and run relay, against a real socket server
+npm run test:server    # roles, language, questions, notes, recording and run relay, against a real socket server
 ```
 
 ## AI code review
@@ -239,6 +250,25 @@ last one closes it is gone for good. Copy the summary out before you close
 the tab. What you type in the notes box is shown as you type
 it; the panel starts closed and hides with one click, which is the protection
 there is against a shared screen.
+
+**A recording is in memory, and a paste report is a browser's word.** The
+recording is not written to Redis, to disk or to a log: it is a record of how
+one person behaved, and stored anywhere it would have to be encrypted the way
+the notes are. So a restart loses it, which on a host that sleeps when idle
+means soon after everybody has gone; an interviewer's open page is what keeps
+it. It is dropped an hour after the interviewer was last seen, since nobody
+else could read it, and it stops, and says so, at about three megabytes for
+one interview. The server holds 64 MB of recordings in all, and past that the
+one used longest ago is dropped, which its interviewer is told. Without Redis
+a room that empties comes back as its starter, and the playback shows that
+happening. The paste and time-away markers come from a participant's own
+browser, so somebody who alters the page can silence them. What a browser
+cannot hide is fifty characters or more arriving in one edit, which is why
+that is listed whatever was reported. It is a threshold, not a detector: text
+fed in by a script a few characters at a time looks like fast typing, and is
+not listed. Nobody has an account, so a name in the playback is what somebody
+typed on the way in; events are told apart by connection, not by name. Treat
+all of it as a reason to ask, not as proof.
 
 **Python is started before you ask.** Every run gets a fresh interpreter, so
 that one run cannot leave anything behind for the next, and starting one takes

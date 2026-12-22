@@ -12,6 +12,7 @@ const interviews = require('./interviews');
 const hostCookie = require('./host-cookie');
 const questions = require('./questions');
 const notes = require('./notes');
+const recording = require('./recording');
 
 /*
  * Neither server sets `trust proxy`, so behind the host's proxy every visitor
@@ -144,6 +145,29 @@ function attach(app) {
     } catch (error) {
       console.error('[interviews] questions failed:', error.message);
       res.status(500).json({ message: 'Could not load the questions.' });
+    }
+  });
+
+  /*
+   * How the code was written, for the interviewer to watch back. The whole
+   * recording in one reply, so each interview may ask for it only so often;
+   * that is counted after asking who it is, so that somebody who is not the
+   * host cannot use up the host's turn.
+   */
+  app.get('/api/interviews/:roomId/recording', reading, async (req, res) => {
+    try {
+      if (!(await hostOnly(req, res, 'Only the interviewer can watch the recording.'))) return;
+      res.setHeader('Cache-Control', 'no-store');
+
+      const { recording: recorded, dropped, tooSoon } = recording.read(req.params.roomId);
+      if (tooSoon) {
+        res.status(429).json({ message: 'The recording was only just read. Try again in a moment.' });
+        return;
+      }
+      res.json({ recording: recorded, dropped });
+    } catch (error) {
+      console.error('[interviews] reading the recording failed:', error.message);
+      res.status(500).json({ message: 'Could not load the recording.' });
     }
   });
 

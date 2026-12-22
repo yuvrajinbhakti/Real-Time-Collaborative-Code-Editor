@@ -4,8 +4,8 @@
  * Run with `npm run test:server`. The editing protocol has its own harnesses
  * (`test-convergence.mjs`, `chaos/`); this covers what sits around the text:
  * who is the host, which language the room is in, what question it was put,
- * whose output everybody is looking at, and what the interviewer wrote down
- * where nobody else is.
+ * whose output everybody is looking at, what the interviewer wrote down where
+ * nobody else is, and what is recorded for the interviewer to watch back.
  */
 
 const test = require('node:test');
@@ -24,6 +24,8 @@ const questions = require('./questions');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
 const otRooms = require('./ot-rooms');
+const recording = require('./recording');
+const { replayOf, markersOf } = require('./src/replay');
 
 let server;
 let base;
@@ -511,4 +513,343 @@ test('messages with nothing in them do not take the server down', async () => {
 
   const stillUp = await fetch(`${base}/api/interviews/${roomId}`);
   assert.equal(stillUp.status, 200);
+});
+
+const recordingAt = (roomId) => `${base}/api/interviews/${roomId}/recording`;
+
+/** Ask for the room's text, as the editor does once it is ready for it. */
+function open(socket, roomId) {
+  const init = once(socket, ACTIONS.INIT);
+  socket.emit(ACTIONS.SYNC, { roomId });
+  return init;
+}
+
+/** Make one edit, and resolve when the server has taken it. */
+function type(socket, roomId, revision, seq, op) {
+  const taken = once(socket, ACTIONS.ACK);
+  socket.emit(ACTIONS.OPERATION, { roomId, message: { type: 'op', revision, seq, op } });
+  return taken;
+}
+
+// The library's own constructors, as a browser's editor uses them.
+let inserting;
+let deleting;
+test.before(async () => {
+  ({ insert: inserting, remove: deleting } = await import('ot-core'));
+});
+const playedToTheEnd = (recorded) => replayOf(recorded).frameAt(recorded.events.length).text;
+
+test('the host can watch back how the code was written and what the browsers reported', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const started = await open(host.socket, roomId);
+  const guest = await join(roomId, 'sam');
+  await open(guest.socket, roomId);
+
+  await type(guest.socket, roomId, started.revision, 1, inserting(0, 'answer 😀\n'));
+  await type(guest.socket, roomId, started.revision + 1, 2, deleting(0, 2));
+  // A resend of an edit already taken changes nothing, and is not recorded twice.
+  await type(guest.socket, roomId, started.revision + 1, 2, deleting(0, 2));
+  await type(host.socket, roomId, started.revision + 2, 1, inserting(0, '// '));
+
+  guest.socket.emit(ACTIONS.PASTE, { roomId, chars: 240 });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  await quiet(300);
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: false });
+  // The interviewer is not the one being watched.
+  host.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  await quiet();
+
+  const before = Date.now();
+  const response = await fetch(recordingAt(roomId), { headers: { cookie } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const { recording: recorded } = await response.json();
+
+  assert.equal(recorded.base, started.document);
+  assert.equal(recorded.full, false);
+  assert.deepEqual(
+    recorded.events.map(({ kind, by }) => [kind, by]),
+    [
+      ['joined', 'priya'],
+      ['joined', 'sam'],
+      ['insert', 'sam'],
+      ['delete', 'sam'],
+      ['insert', 'priya'],
+      ['paste', 'sam'],
+      ['away', 'sam'],
+      ['back', 'sam'],
+    ]
+  );
+  // Played with the code the browser plays it with, it is the room's text.
+  assert.equal(playedToTheEnd(recorded), otRooms.document(roomId));
+  assert.equal(playedToTheEnd(recorded), `// swer 😀\n${started.document}`);
+
+  // Every time is the server's, in order, and inside the interview.
+  const times = recorded.events.map((event) => event.at);
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  assert.ok(times[0] >= recorded.startedAt && times.at(-1) <= before && recorded.until >= times.at(-1));
+  const away = markersOf(recorded).find((marker) => marker.kind === 'away');
+  assert.ok(away.ms >= 250 && away.ms < 2000 && away.open === false, JSON.stringify(away));
+});
+
+test('nobody but the host of this interview can read its recording', async () => {
+  const { roomId, cookie } = await createInterview();
+  const other = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  await open(host.socket, roomId);
+  await type(host.socket, roomId, 0, 1, inserting(0, 'only the interviewer sees how this was typed'));
+
+  for (const headers of [{}, { cookie: other.cookie }, { cookie: `${cookie.split('=')[0]}=guess` }]) {
+    const response = await fetch(recordingAt(roomId), { headers });
+    assert.equal(response.status, 403);
+    assert.equal(JSON.stringify(await response.json()).includes('only the interviewer'), false);
+  }
+  assert.equal((await fetch(recordingAt('3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e'), { headers: { cookie } })).status, 404);
+
+  // Being refused did not use up the host's turn; reading it does.
+  assert.equal((await fetch(recordingAt(roomId), { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(recordingAt(roomId), { headers: { cookie } })).status, 429);
+
+  // An interview nothing has happened in has no recording, which is not an error.
+  const untouched = await fetch(recordingAt(other.roomId), { headers: { cookie: other.cookie } });
+  assert.deepEqual(await untouched.json(), { recording: null, dropped: false });
+});
+
+test('what a browser reports is checked for shape and for who says it, and timed by the server', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  await open(host.socket, roomId);
+  const guest = await join(roomId, 'sam');
+  await open(guest.socket, roomId);
+  const outsider = await join((await createInterview()).roomId, 'mallory');
+
+  // Not in the room, so not believed about it.
+  outsider.socket.emit(ACTIONS.PASTE, { roomId, chars: 5 });
+  outsider.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+
+  for (const chars of ['many', -1, 0, 1.5, null, undefined, Number.MAX_SAFE_INTEGER + 2, { valueOf: () => 5 }]) {
+    guest.socket.emit(ACTIONS.PASTE, { roomId, chars });
+  }
+  guest.socket.emit(ACTIONS.PASTE);
+  // Coming back without having left, and leaving in words rather than a yes or no.
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: false });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: 'yes' });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId });
+  await quiet();
+
+  // A number nobody could have pasted is cut down; a time, a name and a kind
+  // in the message are not the message's to give.
+  guest.socket.emit(ACTIONS.PASTE, { roomId, chars: 10 ** 12, at: 5, by: 'priya', kind: 'joined' });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true, at: 5, by: 'priya' });
+  await quiet(300);
+  // Said again, it is still one time away.
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  // Faster than a person pastes: the second is dropped.
+  guest.socket.emit(ACTIONS.PASTE, { roomId, chars: 7 });
+  guest.socket.emit(ACTIONS.PASTE, { roomId, chars: 8 });
+  await quiet();
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  const reported = recorded.events.filter(({ kind }) => kind !== 'joined');
+  assert.deepEqual(
+    reported.map(({ at, who, ...rest }) => rest),
+    [
+      { kind: 'paste', by: 'sam', chars: 10 * 1000 * 1000 },
+      { kind: 'away', by: 'sam' },
+      { kind: 'paste', by: 'sam', chars: 7 },
+    ]
+  );
+  assert.ok(reported.every(({ at }) => at >= recorded.startedAt));
+  // Each carries the connection it came through, which is the server's to say and one number for one socket.
+  const [hostJoined, guestJoined] = recorded.events.filter(({ kind }) => kind === 'joined');
+  assert.ok(Number.isInteger(guestJoined.who) && guestJoined.who !== hostJoined.who);
+  assert.ok(reported.every(({ who }) => who === guestJoined.who));
+});
+
+test('leaving is recorded, and a room that empties and reopens is played on from what it reopened with', async () => {
+  const { roomId, cookie } = await createInterview();
+  const first = await join(roomId, 'sam');
+  const started = await open(first.socket, roomId);
+  await type(first.socket, roomId, started.revision, 1, inserting(0, 'typed before everybody left\n'));
+  first.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  await quiet();
+  first.socket.close();
+  await quiet();
+
+  // No store in this test, so the room comes back as its starter.
+  const second = await join(roomId, 'sam');
+  const reopened = await open(second.socket, roomId);
+  assert.equal(reopened.document, started.document);
+  await type(second.socket, roomId, reopened.revision, 1, inserting(0, 'typed after\n'));
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(
+    recorded.events.map(({ kind }) => kind),
+    ['joined', 'insert', 'away', 'left', 'joined', 'snapshot', 'insert']
+  );
+  assert.equal(replayOf(recorded).frameAt(2).text, `typed before everybody left\n${started.document}`);
+  assert.equal(playedToTheEnd(recorded), `typed after\n${started.document}`);
+  assert.equal(playedToTheEnd(recorded), otRooms.document(roomId));
+  // Whoever left the room is not still away from it.
+  assert.equal(markersOf(recorded).find((marker) => marker.kind === 'away').open, false);
+});
+
+test('arriving is recorded once, whichever of joining and asking for the text a browser does first', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  await open(host.socket, roomId);
+
+  // A browser whose editor was ready before its socket was: the text is asked
+  // for first, and the name arrives after.
+  const eager = connect(base, { transports: ['websocket'], reconnection: false });
+  sockets.push(eager);
+  await once(eager, 'connect');
+  await open(eager, roomId);
+  const joined = once(eager, ACTIONS.JOINED);
+  eager.emit(ACTIONS.JOIN, { roomId, username: 'sam' });
+  await joined;
+  // Asking again, as after a bad reconnect, is not arriving again.
+  await open(eager, roomId);
+  await open(host.socket, roomId);
+  eager.close();
+  await quiet();
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(
+    recorded.events.map(({ kind, by }) => [kind, by]),
+    [
+      ['joined', 'priya'],
+      ['joined', 'sam'],
+      ['left', 'sam'],
+    ]
+  );
+});
+
+test('a room nobody created is not recorded at all', async () => {
+  const roomId = 'a-room-that-was-only-joined';
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  await type(socket, roomId, started.revision, 1, inserting(0, 'x'));
+  socket.emit(ACTIONS.PASTE, { roomId, chars: 5 });
+  await quiet();
+
+  assert.equal(otRooms.document(roomId), `x${started.document}`);
+  assert.deepEqual(recording.read(roomId), { recording: null, dropped: false });
+});
+
+test('away and back in quick succession are both recorded, in that order', async () => {
+  const { roomId, cookie } = await createInterview();
+  const guest = await join(roomId, 'sam');
+  await open(guest.socket, roomId);
+
+  // A glance at another window: back before the server would take a second report.
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: false });
+  await quiet(500);
+  // And a flicker that ends where it began is nothing.
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: false });
+  guest.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  await quiet(500);
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(
+    recorded.events.map(({ kind }) => kind),
+    ['joined', 'away', 'back', 'away']
+  );
+  const [first, second] = markersOf(recorded).filter((marker) => marker.kind === 'away');
+  assert.equal(first.open, false);
+  assert.equal(second.open, true);
+});
+
+test('two people who gave the same name are told apart by their connections', async () => {
+  const { roomId, cookie } = await createInterview();
+  const one = await join(roomId, 'sam');
+  await open(one.socket, roomId);
+  const other = await join(roomId, 'sam');
+  await open(other.socket, roomId);
+
+  one.socket.emit(ACTIONS.ATTENTION, { roomId, away: true });
+  await quiet();
+  // The other "sam" leaving is not the first one coming back.
+  other.socket.close();
+  await quiet();
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(
+    recorded.events.map(({ kind, by }) => [kind, by]),
+    [
+      ['joined', 'sam'],
+      ['joined', 'sam'],
+      ['away', 'sam'],
+      ['left', 'sam'],
+    ]
+  );
+  const [joinedOne, joinedOther, away, left] = recorded.events;
+  assert.notEqual(joinedOne.who, joinedOther.who);
+  assert.deepEqual([away.who, left.who], [joinedOne.who, joinedOther.who]);
+  assert.equal(markersOf(recorded).find((marker) => marker.kind === 'away').open, true);
+});
+
+test('an edit from a connection that is not in the room is recorded as nobody’s', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const started = await open(host.socket, roomId);
+  // In some other room, under the interviewer's name.
+  const outsider = await join((await createInterview()).roomId, 'priya');
+
+  // A browser that reconnects sends what it was holding before it joins again, so this is taken.
+  await type(outsider.socket, roomId, started.revision, 1, inserting(0, 'from outside\n'));
+  assert.equal(otRooms.document(roomId), `from outside\n${started.document}`);
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  const edit = recorded.events.find(({ kind }) => kind === 'insert');
+  assert.equal(edit.text, 'from outside\n');
+  // No name: the room never saw this connection give one.
+  assert.equal('by' in edit, false);
+  assert.ok(Number.isInteger(edit.who) && edit.who !== recorded.events[0].who);
+  assert.equal(playedToTheEnd(recorded), otRooms.document(roomId));
+});
+
+test('a starter is not pointed out as a block of text, and nothing a browser sends makes other text one', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const started = await open(host.socket, roomId);
+  const guest = await join(roomId, 'sam');
+  await open(guest.socket, roomId);
+  const pasted = 'x'.repeat(200);
+
+  // Changing the language swaps the starter in, as an edit like any other.
+  const changed = once(host.socket, ACTIONS.LANGUAGE);
+  guest.socket.emit(ACTIONS.LANGUAGE, { roomId, language: 'python' });
+  await changed;
+  await type(guest.socket, roomId, started.revision, 1, inserting(0, LANGUAGES.python.starter));
+  // The same message just before something else is no cover for it.
+  await quiet(300);
+  const again = once(host.socket, ACTIONS.LANGUAGE);
+  guest.socket.emit(ACTIONS.LANGUAGE, { roomId, language: 'javascript' });
+  await again;
+  await type(guest.socket, roomId, started.revision + 1, 2, inserting(0, pasted));
+
+  // The interviewer's question brings starters of its own.
+  const fromBank = questions.list().find(({ id }) => id === 'merge-intervals');
+  assert.equal(await ask(host.socket, { roomId, question: { id: fromBank.id } }), true);
+  await type(host.socket, roomId, started.revision + 2, 1, inserting(0, fromBank.starters.javascript));
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  assert.deepEqual(
+    recorded.events.filter(({ kind }) => kind === 'insert').map(({ text, starter }) => [text.length, starter]),
+    [
+      [LANGUAGES.python.starter.length, true],
+      [pasted.length, undefined],
+      [fromBank.starters.javascript.length, true],
+    ]
+  );
+  assert.deepEqual(
+    markersOf(recorded)
+      .filter(({ kind }) => kind === 'bulk' || kind === 'paste')
+      .map(({ kind, by, chars }) => [kind, by, chars]),
+    [['bulk', 'sam', 200]]
+  );
 });

@@ -34,6 +34,17 @@ const { LANGUAGES } = languages;
  * binding between that and CodeMirror lives in the library rather than here.
  */
 
+/**
+ * How long pastes are added up before the server is told.
+ *
+ * Holding the paste key down is a paste thirty times a second, and the server
+ * takes one report from a connection every quarter of a second and drops any
+ * that come sooner. Adding them up says how much was pasted, once, instead of
+ * how much the first one was. Twice the server's gap, so two reports that the
+ * network bunches together still arrive far enough apart to both be taken.
+ */
+const PASTE_REPORT_MS = 500;
+
 /** Stable per-user colour, so somebody's cursor is the same colour for everyone. */
 function colourFor(id) {
     let hash = 0;
@@ -248,9 +259,30 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
         // interaction, not once per frame.
         cm.on('cursorActivity', report);
 
+        // What was pasted is said to the server, for the recording the
+        // interviewer can watch. CodeMirror marks a paste as such, and a drop
+        // too, whether dragged in from outside or moved within the editor;
+        // typing never is. So cutting one's own code and pasting it lower
+        // down is reported like any other paste, and it is the playback that
+        // shows where the text came from. How much, not what: the text itself
+        // is already in the room as an edit.
+        let pasted = 0;
+        let pasteTimer = null;
+        const reportPaste = () => {
+            socket.emit(ACTIONS.PASTE, { roomId, chars: pasted });
+            pasted = 0;
+            pasteTimer = null;
+        };
+
         // Also report the local document upward whenever it changes, so the
         // download and AI-review features keep seeing current text.
-        const onLocalChange = () => handleCodeChange(cm.getValue());
+        const onLocalChange = (instance, changes) => {
+            handleCodeChange(cm.getValue());
+            for (const change of changes) {
+                if (change.origin === 'paste') pasted += change.text.join('\n').length;
+            }
+            if (pasted > 0 && pasteTimer === null) pasteTimer = setTimeout(reportPaste, PASTE_REPORT_MS);
+        };
         cm.on('changes', onLocalChange);
 
         return () => {
@@ -263,6 +295,11 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             socket.off(ACTIONS.OT_ERROR, onOtError);
             cm.off('cursorActivity', report);
             cm.off('changes', onLocalChange);
+            // Said now rather than dropped: the paste happened.
+            if (pasteTimer !== null) {
+                clearTimeout(pasteTimer);
+                reportPaste();
+            }
             detachEditor?.();
             detachPresence?.();
             history?.detach();

@@ -404,6 +404,12 @@ function document(roomId) {
   return it ? it.server.document : '';
 }
 
+/** The text and the revision it is at, or null if the room is not open. */
+function snapshot(roomId) {
+  const it = rooms.get(roomId);
+  return it ? { document: it.server.document, revision: it.server.revision } : null;
+}
+
 function stats() {
   return [...rooms.entries()].map(([roomId, it]) => ({
     roomId,
@@ -417,4 +423,4 @@ function stats() {
   }));
 }
 
-module.exports = { init, join, operation, catchUp, cursor, leave, document, stats, RETAIN, CATCH_UP_LIMIT };
+module.exports = { init, join, operation, catchUp, cursor, leave, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };

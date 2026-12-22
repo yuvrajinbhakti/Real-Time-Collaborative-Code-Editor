@@ -100,6 +100,8 @@ function use(service) {
 }
 
 const digest = (secret) => crypto.createHash('sha256').update(secret).digest();
+/** Whether a host has gone unseen for so long that it is a host no more. */
+const lapsed = (entry, now) => now - entry.hostSeenAt > HOST_IDLE_MS;
 const isLanguage = (value) => typeof value === 'string' && Object.hasOwn(LANGUAGES, value);
 
 async function save(roomId, entry) {
@@ -235,12 +237,24 @@ async function isHost(roomId, secret, now = Date.now()) {
   const entry = await created(roomId);
   if (!entry) return false;
   if (!crypto.timingSafeEqual(digest(secret), entry.hostHash)) return false;
-  if (now - entry.hostSeenAt > HOST_IDLE_MS) return false;
+  if (lapsed(entry, now)) return false;
 
   entry.hostSeenAt = now;
   entry.touchedAt = now;
   if (now - entry.seenWrittenAt > SEEN_WRITE_INTERVAL_MS) await save(roomId, entry);
   return true;
+}
+
+/**
+ * Whether this interview still has a host who could come back to it.
+ *
+ * Answered from memory and without waiting, for the code that cannot wait.
+ * False for a room nobody created, and for an interview this process has not
+ * been asked about yet; asking about one in any other way loads it.
+ */
+function hostIsLive(roomId, now = Date.now()) {
+  const entry = entries.get(roomId);
+  return Boolean(entry?.hostHash) && !lapsed(entry, now);
 }
 
 async function languageOf(roomId) {
@@ -321,6 +335,7 @@ module.exports = {
   create,
   find,
   isHost,
+  hostIsLive,
   languageOf,
   setLanguage,
   lastRunOf,
