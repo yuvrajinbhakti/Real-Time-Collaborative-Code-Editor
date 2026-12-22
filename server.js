@@ -339,6 +339,9 @@ app.get('/api/ai-review/status', async (req, res) => {
       data: {
         enabled: metrics.isEnabled,
         provider: metrics.provider,
+        // Which model answers reviews. When they start failing, this is the
+        // first thing to compare against Google's list of retired models.
+        model: metrics.model,
         isFree: metrics.isFree,
         cacheSize: metrics.cacheSize,
         activeUsers: metrics.rateLimitTrackers,

@@ -1,9 +1,17 @@
-const logger = require('./logger');
+/*
+ * Google retires model IDs on a published schedule. This used to be a literal
+ * inside the request URL, `gemini-1.5-flash-latest`, which Google no longer
+ * lists; moving off it took a release. GEMINI_MODEL moves the deployment to a
+ * newer model from the host's dashboard instead.
+ */
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const OPENAI_MODEL = 'gpt-4o-mini';
 
 class AICodeReviewService {
   constructor() {
     this.openaiApiKey = process.env.OPENAI_API_KEY;
     this.geminiApiKey = process.env.GEMINI_API_KEY;
+    this.geminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
     this.aiProvider = process.env.AI_PROVIDER || 'gemini'; // Default to free Gemini
     
     this.isEnabled = !!(this.openaiApiKey || this.geminiApiKey);
@@ -152,7 +160,7 @@ Focus on providing actionable feedback that helps improve code quality.
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini', // More cost-effective for code review
+        model: OPENAI_MODEL,
         messages: [
           {
             role: 'system',
@@ -180,10 +188,13 @@ Focus on providing actionable feedback that helps improve code quality.
 
   // Call Google Gemini API (FREE)
   async callGeminiAPI(prompt) {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key=${this.geminiApiKey}`, {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.geminiModel)}:generateContent`;
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        // A header, not `?key=`: URLs are what proxies and error reports keep.
+        'x-goog-api-key': this.geminiApiKey,
       },
       body: JSON.stringify({
         contents: [{
@@ -191,11 +202,13 @@ Focus on providing actionable feedback that helps improve code quality.
             text: prompt
           }]
         }],
+        // No temperature, topK or topP: Google deprecated all three from
+        // Gemini 3.5 Flash onwards and asks for them to be left out.
         generationConfig: {
-          temperature: 0.1,
-          topK: 1,
-          topP: 1,
-          maxOutputTokens: 2048,
+          responseMimeType: 'application/json',
+          // Thinking is counted as output, so the limit has to leave room for
+          // it as well as for the JSON. The old 2048 predates thinking models.
+          maxOutputTokens: 8192,
         }
       })
     });
@@ -206,12 +219,16 @@ Focus on providing actionable feedback that helps improve code quality.
     }
 
     const data = await response.json();
-    
-    if (!data.candidates || !data.candidates[0] || !data.candidates[0].content) {
+    const parts = data.candidates?.[0]?.content?.parts;
+
+    if (!Array.isArray(parts)) {
       throw new Error('Invalid response from Gemini API');
     }
-    
-    return data.candidates[0].content.parts[0].text;
+
+    return parts
+      .filter((part) => !part.thought && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('');
   }
 
   // Parse AI response
@@ -347,6 +364,7 @@ Focus on providing actionable feedback that helps improve code quality.
     return {
       isEnabled: this.isEnabled,
       provider: this.aiProvider,
+      model: this.aiProvider === 'gemini' ? this.geminiModel : OPENAI_MODEL,
       isFree: this.aiProvider === 'gemini',
       cacheSize: this.reviewCache.size,
       rateLimitTrackers: this.rateLimitTracker.size,

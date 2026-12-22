@@ -139,6 +139,7 @@ which is the behaviour this had before persistence was added.
 # .env
 REDIS_URL=redis://localhost:6379      # optional; enables document persistence
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
+GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
 OPENAI_API_KEY=...                    # optional alternative to Gemini
 PORT=5000
 ```

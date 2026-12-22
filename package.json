@@ -94,6 +94,7 @@
     "docker:logs:app": "docker-compose logs -f app",
     "docker:clean": "docker system prune -af && docker volume prune -f",
     "test:convergence": "node test-convergence.mjs local",
+    "test:ai": "node --test services/aiCodeReview.test.js",
     "chaos": "node chaos/chaos.mjs",
     "chaos:selftest": "SELFTEST=1 node chaos/chaos.mjs"
   },
