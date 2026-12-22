@@ -11,6 +11,8 @@
  * it: JavaScript and Python can, in a sandbox, with no server involved. The
  * others need a compiler, which means a server-side runner that does not exist
  * yet, so they highlight and do not run.
+ * `prewarm` says the language is slow enough to start that the browser starts
+ * it before anybody presses Run.
  *
  * `starter` is what a new room opens with, and what the editor swaps in when
  * the language changes while the previous starter is still untouched. Once
@@ -24,6 +26,7 @@ const LANGUAGES = {
         indentUnit: 2,
         indentWithTabs: false,
         runnable: true,
+        prewarm: false,
         starter: [
             '// Write your solution here, then press Run.',
             '',
@@ -42,6 +45,7 @@ const LANGUAGES = {
         indentUnit: 4,
         indentWithTabs: false,
         runnable: true,
+        prewarm: true,
         starter: [
             '# Write your solution here, then press Run.',
             '',
@@ -60,6 +64,7 @@ const LANGUAGES = {
         indentUnit: 4,
         indentWithTabs: false,
         runnable: false,
+        prewarm: false,
         starter: [
             '// Write your solution here.',
             '',
@@ -78,6 +83,7 @@ const LANGUAGES = {
         indentUnit: 4,
         indentWithTabs: false,
         runnable: false,
+        prewarm: false,
         starter: [
             '// Write your solution here.',
             '',
@@ -97,6 +103,7 @@ const LANGUAGES = {
         indentUnit: 4,
         indentWithTabs: true,
         runnable: false,
+        prewarm: false,
         starter: [
             '// Write your solution here.',
             '',

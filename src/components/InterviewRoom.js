@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import ACTIONS from '../Actions';
 import languages from '../languages';
 import { initSocket } from '../socket';
-import { runCode } from '../runner';
+import { keepWarm, runCode } from '../runner';
 import Client from './Client';
 import Editor from './Editor';
 import OutputPanel from './OutputPanel';
@@ -118,6 +118,13 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         }, HOST_KEEPALIVE_MS);
         return () => clearInterval(timer);
     }, [isHost, roomId]);
+
+    // Whoever presses Run should not be the one who waits for Python to start,
+    // and anybody here might press it.
+    useEffect(() => {
+        keepWarm(language);
+        return () => keepWarm(null);
+    }, [language]);
 
     const changeLanguage = (next) => {
         if (next === language || !LANGUAGES[next]) return;

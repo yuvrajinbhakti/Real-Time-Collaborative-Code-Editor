@@ -6,6 +6,12 @@
  * runs in a Worker rather than here, because a Worker can be terminated: an
  * infinite loop in this page's own thread could not be interrupted by anything.
  *
+ * It is told twice. `prepare` names the language, and the Worker gets as far
+ * as it can without a program, which for Python is the several seconds of
+ * starting the interpreter. `run` hands over the program. The application
+ * sends the first early, so that by the time somebody presses Run the wait is
+ * already over.
+ *
  * Nothing here is trusted by the application. The application treats every
  * message from this frame as text to display, and the server checks it again.
  */
@@ -43,13 +49,9 @@
             console[level] = (...values) => emit(`${values.map(show).join(' ')}\n`);
         }
 
-        // Said when the program itself is about to run, which is when the
-        // clock on it starts: loading Python first can take seconds.
-        let began = performance.now();
-        const started = () => {
-            began = performance.now();
-            self.postMessage({ type: 'started' });
-        };
+        // When the program itself began, which is what its duration is
+        // measured from: not the parsing, and not starting Python.
+        let began = 0;
 
         /*
          * No eval. The program becomes a script of its own and is loaded like
@@ -68,7 +70,7 @@
             } finally {
                 URL.revokeObjectURL(url);
             }
-            started();
+            began = performance.now();
             await self.__program();
         }
 
@@ -80,7 +82,7 @@
          * answered from the same place. The address it is given is never
          * contacted. Python code that tries the network gets the same refusal.
          */
-        async function runPython(code, runtime) {
+        async function startPython(runtime) {
             self.fetch = async (resource) => {
                 const file = runtime[String(resource).split('/').pop()];
                 if (!file) throw new TypeError('This program cannot use the network');
@@ -104,8 +106,10 @@
                 stdout: (line) => emit(`${line}\n`),
                 stderr: (line) => emit(`${line}\n`),
             });
-            started();
-            await pyodide.runPythonAsync(code);
+            return async (code) => {
+                began = performance.now();
+                await pyodide.runPythonAsync(code);
+            };
         }
 
         // Pyodide's traceback opens with the frames of its own loader, which
@@ -117,55 +121,62 @@
             return first > 1 ? [lines[0], ...lines.slice(first)].join('\n') : lines.join('\n');
         };
 
+        // A Python error's message is already the whole traceback.
+        const report = (error) =>
+            emit(`${error?.name === 'PythonError' ? ownFrames(error.message) : show(error)}\n`);
+        const done = (status) =>
+            self.postMessage({ type: 'done', status, durationMs: began ? performance.now() - began : 0 });
+
+        let run = null;
         self.onmessage = async ({ data }) => {
-            let status = 'ok';
-            maxOutput = data.maxOutput;
-            try {
-                if (data.language === 'python') await runPython(data.code, data.runtime);
-                else await runJavaScript(data.code);
-            } catch (error) {
-                status = 'error';
-                // A Python error's message is already the whole traceback.
-                emit(`${error?.name === 'PythonError' ? ownFrames(error.message) : show(error)}\n`);
+            if (data.type === 'prepare') {
+                maxOutput = data.maxOutput;
+                try {
+                    run = data.language === 'python' ? await startPython(data.runtime) : runJavaScript;
+                    self.postMessage({ type: 'prepared' });
+                } catch (error) {
+                    // There will be no program now, so this is how it ends.
+                    report(error);
+                    done('error');
+                }
+            } else if (data.type === 'run') {
+                try {
+                    await run(data.code);
+                    done('ok');
+                } catch (error) {
+                    report(error);
+                    done('error');
+                }
             }
-            self.postMessage({ type: 'done', status, durationMs: performance.now() - began });
         };
     }
 
     const tell = (message) => window.parent.postMessage(message, '*');
     let worker = null;
+    let source = null;
+    let timer = null;
 
-    window.addEventListener('message', (event) => {
-        if (event.source !== window.parent || event.data?.type !== 'run') return;
-        const { language, code, timeoutMs, maxOutput, runtime } = event.data;
+    // 'loaded', then 'waiting' from being told the language until being handed
+    // a program, then 'running', then 'finished'. One of each: this page is
+    // not used twice.
+    let stage = 'loaded';
 
+    const finish = (message) => {
+        stage = 'finished';
+        clearTimeout(timer);
+        URL.revokeObjectURL(source);
         worker?.terminate();
-        const source = URL.createObjectURL(
-            new Blob([`(${workerMain.toString()})()`], { type: 'text/javascript' })
-        );
+        worker = null;
+        tell(message);
+    };
+
+    function prepare({ language, maxOutput, runtime }) {
+        source = URL.createObjectURL(new Blob([`(${workerMain.toString()})()`], { type: 'text/javascript' }));
         worker = new Worker(source);
 
-        let timer = null;
-        const finish = (message) => {
-            clearTimeout(timer);
-            URL.revokeObjectURL(source);
-            worker?.terminate();
-            worker = null;
-            tell(message);
-        };
-
         worker.onmessage = ({ data }) => {
-            if (data.type === 'done') {
-                finish(data);
-                return;
-            }
-            if (data.type === 'started') {
-                timer = setTimeout(
-                    () => finish({ type: 'done', status: 'timeout', durationMs: timeoutMs }),
-                    timeoutMs
-                );
-            }
-            tell(data);
+            if (data.type === 'done') finish(data);
+            else tell(data);
         };
 
         worker.onerror = (failure) => {
@@ -174,7 +185,24 @@
             finish({ type: 'done', status: 'error', durationMs: 0 });
         };
 
-        worker.postMessage({ language, code, maxOutput, runtime });
+        worker.postMessage({ type: 'prepare', language, maxOutput, runtime });
+    }
+
+    function run({ code, timeoutMs }) {
+        timer = setTimeout(() => finish({ type: 'done', status: 'timeout', durationMs: timeoutMs }), timeoutMs);
+        worker.postMessage({ type: 'run', code });
+    }
+
+    window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
+        const type = event.data?.type;
+        if (type === 'prepare' && stage === 'loaded') {
+            stage = 'waiting';
+            prepare(event.data);
+        } else if (type === 'run' && stage === 'waiting') {
+            stage = 'running';
+            run(event.data);
+        }
     });
 
     tell({ type: 'frame-ready' });

@@ -209,9 +209,13 @@ cookies, switch machines, or leave it idle for an hour, and that browser is a
 guest like any other. Scheduling an interview for next week needs sign-in, which
 is not built.
 
-**Python takes a moment to start.** Every run boots a fresh interpreter, so
-that one run cannot leave anything behind for the next. That is about a second
-at best and several on a slow machine, before the program's own time.
+**Python is started before you ask.** Every run gets a fresh interpreter, so
+that one run cannot leave anything behind for the next, and starting one takes
+from one second to several. So a room that is in Python keeps one started in
+every participant's browser, and pressing Run uses it and starts the next. The
+costs: each browser downloads about 13 MB on entering a Python room whether or
+not it ever runs anything, and a Run pressed in the first seconds after
+switching to Python still waits.
 
 **The run sandbox is checked in Chrome only.** It leans on standard pieces — a
 sandboxed frame, a Content-Security-Policy, a Worker — but Firefox and Safari
