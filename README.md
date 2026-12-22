@@ -104,9 +104,15 @@ else.
   seconds, and 64K of output. Python is [Pyodide](https://pyodide.org), served
   from this server rather than a CDN; the page downloads it once and hands it
   to the sandbox, because a frame with no origin gets no browser cache.
+- **Question.** The interviewer puts a question to the room: one of ten in
+  `questions.js`, each with a JavaScript and a Python starter, or one typed in
+  on the spot. Everybody sees it beside the editor. The candidate's browser is
+  sent the question that was chosen, never the list and never its topic, which
+  tends to name the approach; and the server decides who may choose from the
+  cookie, not from anything the page says.
 
 ```bash
-npm run test:server    # roles, language and run relay, against a real socket server
+npm run test:server    # roles, language, questions and run relay, against a real socket server
 ```
 
 ## AI code review
@@ -208,6 +214,11 @@ which means a sandbox on a server, which does not exist yet.
 cookies, switch machines, or leave it idle for an hour, and that browser is a
 guest like any other. Scheduling an interview for next week needs sign-in, which
 is not built.
+
+**Ten questions, and yours are not saved.** The bank is a file in the
+repository, so adding a question is a commit. One you write during an interview
+lasts as long as that interview; keeping your own set needs accounts. Java, C++
+and Go get the question but not a starter written for it.
 
 **Python is started before you ask.** Every run gets a fresh interpreter, so
 that one run cannot leave anything behind for the next, and starting one takes

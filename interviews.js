@@ -1,8 +1,8 @@
 /**
  * What an interview is, apart from its document.
  *
- * `ot-rooms.js` owns the text. This owns the two facts around it: who created
- * the interview, and which language it is in. They are kept apart because they
+ * `ot-rooms.js` owns the text. This owns the facts around it: who created the
+ * interview, which language it is in, and what question it was put. They are kept apart because they
  * have different lifetimes. A room's document leaves memory when the last
  * person does; an interview has to outlive that, because the ordinary case is
  * an interviewer who creates one, copies the link, and closes the tab until the
@@ -33,6 +33,7 @@
 const crypto = require('crypto');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
 const { MAX_ROOM_ID } = require('./src/limits');
+const questions = require('./questions');
 // An interview is kept for as long as its document is.
 const { TTL_SECONDS } = require('./ot-store');
 
@@ -67,6 +68,7 @@ const CREATED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @property {number} seenWrittenAt
  * @property {number} touchedAt
  * @property {string} language
+ * @property {object|null} question   as `questions.choice` keeps it: a bank id, or the host's own text
  * @property {object|null} lastRun    memory only: output is not worth a store write
  */
 
@@ -83,6 +85,7 @@ const newEntry = (now, fields = {}) => ({
   seenWrittenAt: 0,
   touchedAt: now,
   language: DEFAULT_LANGUAGE,
+  question: null,
   lastRun: null,
   ...fields,
 });
@@ -104,6 +107,7 @@ async function save(roomId, entry) {
         hostHash: entry.hostHash.toString('hex'),
         hostSeenAt: entry.hostSeenAt,
         language: entry.language,
+        question: entry.question,
       }),
       TTL_SECONDS
     );
@@ -124,6 +128,9 @@ async function load(roomId) {
       hostSeenAt: parsed.hostSeenAt,
       seenWrittenAt: parsed.hostSeenAt,
       language: parsed.language,
+      // Checked again on the way back in. A question since removed from the
+      // bank comes back as no question.
+      question: questions.choice(parsed.question),
     });
   } catch {
     return null;
@@ -249,6 +256,31 @@ async function lastRunOf(roomId) {
   return (await entryFor(roomId))?.lastRun ?? null;
 }
 
+/** The question the room has been put, as a browser is sent it, or null. */
+async function questionOf(roomId) {
+  return questions.resolve((await created(roomId))?.question);
+}
+
+/**
+ * Put a question to an interview, or with null take it away.
+ *
+ * Who may is the caller's business; this checks only that it is a question.
+ * Only an interview somebody created can be put one: a room that was merely
+ * joined has no interviewer to have chosen it.
+ *
+ * @returns {Promise<{question: object|null}|null>} the question as the room is
+ *   to be sent it, which is null when it was taken away; or null if refused
+ */
+async function setQuestion(roomId, input) {
+  const entry = await created(roomId);
+  const kept = questions.choice(input);
+  if (!entry || (input !== null && !kept)) return null;
+  entry.question = kept;
+  entry.touchedAt = Date.now();
+  await save(roomId, entry);
+  return { question: questions.resolve(kept) };
+}
+
 async function rememberRun(roomId, run) {
   const entry = await entryFor(roomId);
   if (entry) entry.lastRun = run;
@@ -263,6 +295,8 @@ module.exports = {
   setLanguage,
   lastRunOf,
   rememberRun,
+  questionOf,
+  setQuestion,
   isLanguage,
   HOST_IDLE_MS,
 };

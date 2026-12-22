@@ -8,9 +8,11 @@ import { keepWarm, runCode } from '../runner';
 import Client from './Client';
 import Editor from './Editor';
 import OutputPanel from './OutputPanel';
+import QuestionPanel from './QuestionPanel';
+import QuestionPicker from './QuestionPicker';
 import SimpleAIReview from './SimpleAIReview';
 
-const { LANGUAGES } = languages;
+const { LANGUAGES, starterFor } = languages;
 
 /** How often a host's page asks the server about the interview, which is what
     keeps an hour-long host session alive through an hour-long interview. */
@@ -34,10 +36,28 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const [run, setRun] = useState(null);
     const [running, setRunning] = useState(null);
     const [showReview, setShowReview] = useState(false);
+    const [question, setQuestion] = useState(null);
+    const [questionShown, setQuestionShown] = useState(true);
+    const [picking, setPicking] = useState(false);
+
+    // For the socket handlers below, which are installed once and would
+    // otherwise go on seeing the language the room opened in.
+    const languageRef = useRef(language);
+    languageRef.current = language;
+    const questionRef = useRef(question);
+    questionRef.current = question;
+    // The question before this one. Changing or removing a question can leave
+    // its starter in the editor, and that is still nobody's typing.
+    const lastQuestionRef = useRef(null);
+    // Whether the question this browser has just asked for should bring its
+    // starter with it. Acted on when the server says the question is set, not
+    // when it is asked for, so a refusal leaves the code alone.
+    const replaceCodeRef = useRef(false);
 
     const handleCodeChange = useCallback((code) => {
         codeRef.current = code;
     }, []);
+    const closePicker = useCallback(() => setPicking(false), []);
 
     useEffect(() => {
         let created = null;
@@ -67,11 +87,25 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 connection.on('connect', () => connection.emit(ACTIONS.JOIN, { roomId, username: name }));
                 if (connection.connected) connection.emit(ACTIONS.JOIN, { roomId, username: name });
 
-                connection.on(ACTIONS.JOINED, ({ clients: present, username, language: current, lastRun }) => {
+                connection.on(ACTIONS.JOINED, ({ clients: present, username, language: current, lastRun, question: asked }) => {
                     if (username !== name) toast.success(`${username} joined`);
                     setClients(present);
                     if (current) setLanguage(current);
                     if (lastRun) setRun(lastRun);
+                    // Present, as a question or as null, only on our own join.
+                    if (asked !== undefined) setQuestion(asked);
+                });
+
+                connection.on(ACTIONS.QUESTION, ({ question: next, by, socketId }) => {
+                    lastQuestionRef.current = questionRef.current;
+                    setQuestion(next);
+                    setQuestionShown(true);
+                    if (socketId !== connection.id) {
+                        toast(next ? `${by} set the question: ${next.title}` : `${by} removed the question`);
+                    } else if (replaceCodeRef.current) {
+                        replaceCodeRef.current = false;
+                        editorApiRef.current?.replaceAll(starterFor(languageRef.current, next));
+                    }
                 });
 
                 connection.on(ACTIONS.DISCONNECTED, ({ socketId, username }) => {
@@ -126,6 +160,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         return () => keepWarm(null);
     }, [language]);
 
+    // Whether the editor holds a starter and nothing anybody typed: this
+    // question's, the last one's, or the language's own. Asked when it matters
+    // rather than kept, because the answer changes with every keystroke.
+    const untouched = () =>
+        [question, lastQuestionRef.current, null].some((from) => codeRef.current === starterFor(language, from));
+
     const changeLanguage = (next) => {
         if (next === language || !LANGUAGES[next]) return;
 
@@ -134,8 +174,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         // first real edit the text is the candidate's and is left alone. Only
         // the person who picked does this, as an ordinary edit, so it merges
         // like any other.
-        if (codeRef.current === LANGUAGES[language].starter) {
-            editorApiRef.current?.replaceAll(LANGUAGES[next].starter);
+        if (untouched()) {
+            editorApiRef.current?.replaceAll(starterFor(next, question));
         }
         setLanguage(next);
         socketRef.current?.emit(ACTIONS.LANGUAGE, { roomId, language: next });
@@ -163,6 +203,16 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 durationMs: result.durationMs,
             },
         });
+    };
+
+    const chooseQuestion = (choice, replaceCode) => {
+        replaceCodeRef.current = replaceCode;
+        socketRef.current?.emit(ACTIONS.QUESTION, { roomId, question: choice }, (done) => {
+            if (done) return;
+            replaceCodeRef.current = false;
+            toast.error('The question was not changed. Reload the page and try again.');
+        });
+        setPicking(false);
     };
 
     const copyInvite = async () => {
@@ -266,21 +316,52 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     >
                         {running ? 'Running…' : 'Run'}
                     </button>
+                    <div className="iv-barEnd">
+                        {question && !questionShown && (
+                            <button className="iv-button" onClick={() => setQuestionShown(true)}>
+                                Show question
+                            </button>
+                        )}
+                        {/* Shown by role, enforced by the server: it asks the
+                            cookie, whatever this page believes. */}
+                        {isHost && (
+                            <button className="iv-button" onClick={() => setPicking(true)}>
+                                {question ? 'Change question' : 'Choose a question'}
+                            </button>
+                        )}
+                    </div>
                 </div>
-                <div className="iv-editor">
-                    <Editor
-                        socket={socket}
-                        socketRef={socketRef}
-                        roomId={roomId}
-                        language={language}
-                        apiRef={editorApiRef}
-                        onRun={handleRun}
-                        onRecent={setRecent}
-                        onCodeChange={handleCodeChange}
-                    />
+                <div className="iv-body">
+                    {question && questionShown && (
+                        <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
+                    )}
+                    <div className="iv-work">
+                        <div className="iv-editor">
+                            <Editor
+                                socket={socket}
+                                socketRef={socketRef}
+                                roomId={roomId}
+                                language={language}
+                                apiRef={editorApiRef}
+                                onRun={handleRun}
+                                onRecent={setRecent}
+                                onCodeChange={handleCodeChange}
+                            />
+                        </div>
+                        <OutputPanel run={run} running={running} language={language} />
+                    </div>
                 </div>
-                <OutputPanel run={run} running={running} language={language} />
             </main>
+
+            {picking && (
+                <QuestionPicker
+                    roomId={roomId}
+                    current={question}
+                    isUntouched={untouched}
+                    onChoose={chooseQuestion}
+                    onClose={closePicker}
+                />
+            )}
 
             {showReview && (
                 <div className="aiResultsWrap">

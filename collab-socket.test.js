@@ -3,8 +3,8 @@
  *
  * Run with `npm run test:server`. The editing protocol has its own harnesses
  * (`test-convergence.mjs`, `chaos/`); this covers what sits around the text:
- * who is the host, which language the room is in, and whose output everybody
- * is looking at.
+ * who is the host, which language the room is in, what question it was put,
+ * and whose output everybody is looking at.
  */
 
 const test = require('node:test');
@@ -16,6 +16,8 @@ const { io: connect } = require('socket.io-client');
 
 const ACTIONS = require('./src/Actions');
 const { LANGUAGES } = require('./src/languages');
+const { MAX_QUESTION_PROMPT } = require('./src/limits');
+const questions = require('./questions');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
 const otRooms = require('./ot-rooms');
@@ -58,6 +60,9 @@ async function join(roomId, username, headers = {}) {
   socket.emit(ACTIONS.JOIN, { roomId, username });
   return { socket, joined: await joined };
 }
+
+/** Ask, as `socket`, for a question to be put to a room; resolves with the server's yes or no. */
+const ask = (socket, payload) => socket.emitWithAck(ACTIONS.QUESTION, payload);
 
 const roleOf = (joined, socket) => joined.clients.find((c) => c.socketId === socket.id)?.role;
 
@@ -225,6 +230,138 @@ test('a room that has emptied reopens with the starter for the language it was l
   const reopened = once(second.socket, ACTIONS.INIT);
   second.socket.emit(ACTIONS.SYNC, { roomId });
   assert.equal((await reopened).document, LANGUAGES.python.starter);
+});
+
+test('the host puts a question to the room, and everyone gets it with its starters', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const guest = await join(roomId, 'sam');
+  assert.equal(host.joined.question, null);
+
+  const heardByHost = once(host.socket, ACTIONS.QUESTION);
+  const heardByGuest = once(guest.socket, ACTIONS.QUESTION);
+  assert.equal(await ask(host.socket, { roomId, question: { id: 'merge-intervals' } }), true);
+
+  const told = await heardByGuest;
+  assert.deepEqual(told, await heardByHost);
+  assert.equal(told.by, 'priya');
+  assert.equal(told.socketId, host.socket.id);
+  const { topic, ...asPut } = questions.list().find((q) => q.id === 'merge-intervals');
+  assert.deepEqual(told.question, asPut);
+  assert.ok(topic && Object.keys(told.question.starters).length > 0);
+
+  // Whoever joins later is sent it; those already there are only told who came.
+  const toldOfLee = once(guest.socket, ACTIONS.JOINED);
+  const late = await join(roomId, 'lee');
+  assert.deepEqual(late.joined.question, asPut);
+  assert.equal('question' in (await toldOfLee), false);
+});
+
+test('nobody but the host of this interview can set, change or remove its question', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const guest = await join(roomId, 'sam');
+  const other = await createInterview();
+  const hostElsewhere = await join(roomId, 'mallory', { cookie: other.cookie });
+
+  const set = once(host.socket, ACTIONS.QUESTION);
+  assert.equal(await ask(host.socket, { roomId, question: { id: 'pair-sum' } }), true);
+  await set;
+
+  const heard = [];
+  host.socket.on(ACTIONS.QUESTION, (message) => heard.push(message));
+  // A role is not something a message can state.
+  assert.equal(await ask(guest.socket, { roomId, question: { id: 'lru-cache' }, role: 'host', isHost: true }), false);
+  await quiet(300);
+  assert.equal(await ask(guest.socket, { roomId, question: null }), false);
+  // Being the host of one interview is being nobody in another.
+  assert.equal(await ask(hostElsewhere.socket, { roomId, question: { id: 'lru-cache' } }), false);
+  // And a host cannot reach into a room it has not joined.
+  await quiet(300);
+  assert.equal(await ask(host.socket, { roomId: other.roomId, question: { id: 'lru-cache' } }), false);
+  await quiet();
+
+  assert.deepEqual(heard, []);
+  assert.equal((await join(roomId, 'lee')).joined.question.id, 'pair-sum');
+  assert.equal((await join(other.roomId, 'lee')).joined.question, null);
+});
+
+test("the host's own question is tidied; one that is not a question changes nothing", async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+
+  const set = once(host.socket, ACTIONS.QUESTION);
+  const own = { title: '  Reverse  a list ', prompt: 'In place.\r\n', starters: { javascript: 'x' } };
+  assert.equal(await ask(host.socket, { roomId, question: own }), true);
+  assert.deepEqual((await set).question, { title: 'Reverse a list', prompt: 'In place.' });
+
+  const heard = [];
+  host.socket.on(ACTIONS.QUESTION, (message) => heard.push(message));
+  const tooLong = { title: 't', prompt: 'x'.repeat(MAX_QUESTION_PROMPT + 1) };
+  for (const bad of [{ id: 'no-such-question' }, tooLong, 'pair-sum', undefined]) {
+    await quiet(300);
+    assert.equal(await ask(host.socket, { roomId, question: bad }), false, `accepted ${JSON.stringify(bad)?.slice(0, 40)}`);
+  }
+  assert.deepEqual(heard, []);
+
+  // Taking it away is asked for by name, with null, and not by leaving it out.
+  await quiet(300);
+  const removed = once(host.socket, ACTIONS.QUESTION);
+  assert.equal(await ask(host.socket, { roomId, question: null }), true);
+  assert.equal((await removed).question, null);
+  assert.equal((await join(roomId, 'lee')).joined.question, null);
+});
+
+test('asking again too soon is refused, so the question cannot be flickered', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+
+  const answers = await Promise.all([
+    ask(host.socket, { roomId, question: { id: 'pair-sum' } }),
+    ask(host.socket, { roomId, question: { id: 'lru-cache' } }),
+  ]);
+  assert.deepEqual(answers, [true, false]);
+  assert.equal((await join(roomId, 'lee')).joined.question.id, 'pair-sum');
+});
+
+test('only the host is shown the bank', async () => {
+  const { roomId, cookie } = await createInterview();
+  const url = `${base}/api/interviews/${roomId}/questions`;
+
+  const asHost = await fetch(url, { headers: { cookie } });
+  assert.equal(asHost.status, 200);
+  assert.equal(asHost.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await asHost.json()).questions, questions.list());
+
+  const other = await createInterview();
+  for (const headers of [{}, { cookie: other.cookie }, { cookie: cookie.replace(/=.*/, '=guess') }]) {
+    const refused = await fetch(url, { headers });
+    assert.equal(refused.status, 403);
+    assert.equal('questions' in (await refused.json()), false);
+  }
+
+  const unknown = await fetch(`${base}/api/interviews/3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e/questions`, { headers: { cookie } });
+  assert.equal(unknown.status, 404);
+});
+
+test("a room that has emptied reopens with the question's starter for its language", async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+
+  const set = once(host.socket, ACTIONS.QUESTION);
+  await ask(host.socket, { roomId, question: { id: 'pair-sum' } });
+  const { question } = await set;
+  const changed = once(host.socket, ACTIONS.LANGUAGE);
+  host.socket.emit(ACTIONS.LANGUAGE, { roomId, language: 'python' });
+  await changed;
+  host.socket.close();
+  await quiet();
+
+  const next = await join(roomId, 'sam');
+  const opened = once(next.socket, ACTIONS.INIT);
+  next.socket.emit(ACTIONS.SYNC, { roomId });
+  assert.equal((await opened).document, question.starters.python);
+  assert.notEqual(question.starters.python, LANGUAGES.python.starter);
 });
 
 test('messages with nothing in them do not take the server down', async () => {

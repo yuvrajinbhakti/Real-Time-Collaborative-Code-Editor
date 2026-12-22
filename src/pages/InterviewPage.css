@@ -151,7 +151,8 @@
     opacity: 0.75;
 }
 
-.iv-main {
+.iv-main,
+.iv-work {
     flex: 1;
     min-width: 0;
     display: flex;
@@ -188,10 +189,268 @@
     font: inherit;
 }
 
+.iv-barEnd {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+}
+
+/* Under the bar: the question, when there is one, beside the work; and the
+   same split inside the dialog that chooses it. */
+.iv-body,
+.iv-dialogBody {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
 .iv-editor {
     flex: 1;
     min-height: 0;
     background: #282a36;
+}
+
+.iv-question {
+    flex: none;
+    width: min(380px, 38%);
+    padding: 14px 16px;
+    overflow-y: auto;
+    background: #1c1e29;
+    border-right: 1px solid #343746;
+    font-size: 14px;
+    line-height: 1.55;
+}
+
+.iv-questionHead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.iv-questionTitle {
+    margin: 0;
+    font-size: 17px;
+    line-height: 1.3;
+}
+
+.iv-questionMeta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+.iv-difficulty {
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-weight: 600;
+    color: #10131a;
+}
+
+.iv-difficulty.is-easy {
+    background: #4aed88;
+}
+
+.iv-difficulty.is-medium {
+    background: #f1c75b;
+}
+
+.iv-difficulty.is-hard {
+    background: #ff9c8a;
+}
+
+.iv-questionText p {
+    margin: 12px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.iv-questionExample {
+    margin: 12px 0 0;
+    padding: 8px 10px;
+    overflow-x: auto;
+    border-radius: 6px;
+    background: #14161f;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+/* Choosing a question. */
+.iv-dialogBackdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(8, 9, 14, 0.7);
+}
+
+.iv-dialog {
+    width: min(920px, 100%);
+    height: min(640px, 100%);
+    display: flex;
+    flex-direction: column;
+    border: 1px solid #454a5f;
+    border-radius: 10px;
+    background: #1c1e29;
+    color: #f2f2f2;
+}
+
+.iv-dialogHead,
+.iv-dialogFoot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+}
+
+.iv-dialogHead {
+    border-bottom: 1px solid #343746;
+}
+
+.iv-dialogHead h2 {
+    margin: 0;
+    font-size: 17px;
+}
+
+.iv-dialogFoot {
+    border-top: 1px solid #343746;
+}
+
+.iv-tabs,
+.iv-dialogActions {
+    display: flex;
+    gap: 8px;
+}
+
+.iv-button[aria-pressed='true'] {
+    border-color: #4aed88;
+    color: #4aed88;
+}
+
+.iv-dialogBody.is-writing {
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+}
+
+.iv-dialogNote {
+    margin: 16px;
+    opacity: 0.75;
+}
+
+.iv-bank {
+    flex: none;
+    width: 300px;
+    margin: 0;
+    padding: 8px;
+    overflow-y: auto;
+    list-style: none;
+    border-right: 1px solid #343746;
+}
+
+.iv-bankItem {
+    width: 100%;
+    padding: 9px 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.iv-bankItem:hover {
+    background: #2a2d3c;
+}
+
+.iv-bankItem:focus-visible,
+.iv-input:focus-visible {
+    outline: 2px solid #4aed88;
+    outline-offset: 1px;
+}
+
+.iv-bankItem[aria-pressed='true'] {
+    border-color: #4aed88;
+    background: #2a2d3c;
+}
+
+.iv-bankTitle {
+    display: block;
+    font-weight: 600;
+}
+
+.iv-bankPreview {
+    flex: 1;
+    min-width: 0;
+    padding: 14px 18px;
+    overflow-y: auto;
+    font-size: 14px;
+    line-height: 1.55;
+}
+
+.iv-bankPreview h3 {
+    margin: 0;
+    font-size: 16px;
+}
+
+.iv-labelled {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+}
+
+.iv-labelled.is-growing {
+    flex: 1;
+    min-height: 0;
+}
+
+.iv-labelled span {
+    opacity: 0.75;
+}
+
+.iv-input {
+    padding: 8px 10px;
+    border: 1px solid #454a5f;
+    border-radius: 6px;
+    background: #14161f;
+    color: #f2f2f2;
+    font: inherit;
+    font-size: 14px;
+}
+
+textarea.iv-input {
+    flex: 1;
+    min-height: 0;
+    resize: none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.iv-check {
+    flex: 1;
+    min-width: 240px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.iv-check input {
+    margin-top: 3px;
 }
 
 /* App.css sizes the editor for the old full-height page. Here it fills the
@@ -343,5 +602,35 @@
 
     .iv-main {
         min-height: 0;
+    }
+
+    .iv-body {
+        flex-direction: column;
+    }
+
+    .iv-question {
+        width: auto;
+        max-height: 32vh;
+        border-right: 0;
+        border-bottom: 1px solid #343746;
+    }
+
+    .iv-barEnd {
+        margin-left: 0;
+    }
+
+    .iv-bar {
+        flex-wrap: wrap;
+    }
+
+    .iv-dialogBody:not(.is-writing) {
+        flex-direction: column;
+    }
+
+    .iv-bank {
+        width: auto;
+        max-height: 38%;
+        border-right: 0;
+        border-bottom: 1px solid #343746;
     }
 }

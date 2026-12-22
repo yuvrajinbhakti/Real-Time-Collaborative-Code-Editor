@@ -11,10 +11,15 @@
  * 64K characters is more than anybody reads in an interview and small enough
  * to send to every socket in the room without a second thought. The rest is
  * cut, and the panel says so.
+ *
+ * The question limits are for one an interviewer writes themselves: a title
+ * that fits on a line, and a prompt as long as a long question is.
  */
 module.exports = {
     MAX_ROOM_ID: 128,
     MAX_NAME: 40,
     MAX_RUN_OUTPUT: 64 * 1024,
     RUN_STATUSES: ['ok', 'error', 'timeout'],
+    MAX_QUESTION_TITLE: 120,
+    MAX_QUESTION_PROMPT: 8000,
 };

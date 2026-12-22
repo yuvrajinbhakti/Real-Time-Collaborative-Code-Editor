@@ -27,11 +27,11 @@ const otRooms = require('./ot-rooms');
 const interviews = require('./interviews');
 const hostCookie = require('./host-cookie');
 const metrics = require('./services/metrics');
-const { LANGUAGES } = require('./src/languages');
+const { starterFor } = require('./src/languages');
 const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES } = require('./src/limits');
 
-/** The least time between two run messages of one kind from one socket. */
-const RUN_EVENT_GAP_MS = 250;
+/** The least time between two messages of one kind from one socket, for the kinds a person sends by hand. */
+const EVENT_GAP_MS = 250;
 
 /**
  * Register a handler that cannot take the process down.
@@ -43,16 +43,21 @@ const RUN_EVENT_GAP_MS = 250;
  * So the payload is made an object before the handler sees it, and whatever the
  * handler throws is logged and stops there.
  *
+ * The handler's second argument answers the client that asked, if it asked for
+ * an answer. It is always a function, so a handler can call it without looking.
+ *
  * The handler is still called synchronously. `OPERATION` depends on that: the
  * server's job is to put operations in an order, and a deferred call is an
  * invitation to interleave two of them.
  */
+const unanswered = () => {};
+
 function listen(socket, event, handler) {
     const failed = (error) => console.error(`[socket] ${event} failed:`, error?.message);
-    socket.on(event, (payload) => {
+    socket.on(event, (payload, answer) => {
         const fields = payload !== null && typeof payload === 'object' ? payload : {};
         try {
-            const pending = handler(fields);
+            const pending = handler(fields, typeof answer === 'function' ? answer : unanswered);
             if (typeof pending?.catch === 'function') pending.catch(failed);
         } catch (error) {
             failed(error);
@@ -121,7 +126,7 @@ function attach(io) {
     function spaced(socket, kind) {
         const now = Date.now();
         const last = socket.data[kind] ?? 0;
-        if (now - last < RUN_EVENT_GAP_MS) return false;
+        if (now - last < EVENT_GAP_MS) return false;
         socket.data[kind] = now;
         return true;
     }
@@ -147,11 +152,16 @@ function attach(io) {
         // Caught here rather than left to `listen`, because the client is
         // waiting for a document and has to be told when none is coming.
         try {
-            // A room with nothing saved opens with the starter for the language
-            // the interview is in. Without a store a room is forgotten when it
-            // empties, and an interviewer who picked Python and stepped out
-            // would come back to JavaScript's starter under Python's colours.
-            const { starter } = LANGUAGES[await interviews.languageOf(roomId)];
+            // A room with nothing saved opens with the starter for the question
+            // and language the interview is in. Without a store a room is
+            // forgotten when it empties, and an interviewer who picked Python
+            // and stepped out would come back to JavaScript's starter under
+            // Python's colours.
+            const [language, question] = await Promise.all([
+                interviews.languageOf(roomId),
+                interviews.questionOf(roomId),
+            ]);
+            const starter = starterFor(language, question);
             // Awaited because a cold room is read back from the store first.
             // Only this path awaits; operations stay synchronous so nothing can
             // interleave in the ordering.
@@ -174,10 +184,11 @@ function attach(io) {
             userSocketMap[socket.id] = username;
             socket.join(roomId);
 
-            const [host, language, lastRun] = await Promise.all([
+            const [host, language, lastRun, question] = await Promise.all([
                 isHost(socket, roomId),
                 interviews.languageOf(roomId),
                 interviews.lastRunOf(roomId),
+                interviews.questionOf(roomId),
             ]);
             // An await happened; the socket may have gone in the meantime.
             if (!socket.rooms.has(roomId)) return;
@@ -192,8 +203,8 @@ function attach(io) {
             // edit and wiped the room.
 
             const joined = { clients: getAllConnectedClients(roomId), username, socketId: socket.id, language };
-            // Only the joiner needs the last run. Everybody else was here.
-            socket.emit(ACTIONS.JOINED, { ...joined, lastRun });
+            // Only the joiner needs these. Everybody else was here.
+            socket.emit(ACTIONS.JOINED, { ...joined, lastRun, question });
             socket.to(roomId).emit(ACTIONS.JOINED, joined);
         });
 
@@ -201,6 +212,34 @@ function attach(io) {
             if (!socket.rooms.has(roomId)) return;
             if (!(await interviews.setLanguage(roomId, language))) return;
             io.to(roomId).emit(ACTIONS.LANGUAGE, { language, by: userSocketMap[socket.id] });
+        });
+
+        /*
+         * The one thing here only the host may do. Asked of the cookie again
+         * rather than remembered from joining, because the hour it is good for
+         * may have run out since; and never taken from the message, where
+         * anybody could say it. The question itself is either the id of one
+         * in the bank or text of a bounded size, and `setQuestion` refuses
+         * anything else.
+         */
+        listen(socket, ACTIONS.QUESTION, async ({ roomId, question }, answer) => {
+            const set =
+                socket.rooms.has(roomId) &&
+                spaced(socket, 'questionAt') &&
+                (await isHost(socket, roomId)) &&
+                (await interviews.setQuestion(roomId, question));
+            // Whoever asked is told either way, so the interviewer is not left
+            // looking at a question that did not change.
+            answer(Boolean(set));
+            if (!set) return;
+            // What was just set, not what the room holds by now: read again
+            // after the save, it could be somebody else's and go out under
+            // this name.
+            io.to(roomId).emit(ACTIONS.QUESTION, {
+                question: set.question,
+                by: userSocketMap[socket.id],
+                socketId: socket.id,
+            });
         });
 
         /*

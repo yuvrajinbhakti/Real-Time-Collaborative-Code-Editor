@@ -121,4 +121,11 @@ const LANGUAGES = {
 
 const DEFAULT_LANGUAGE = 'javascript';
 
-module.exports = { LANGUAGES, DEFAULT_LANGUAGE };
+/**
+ * What the editor opens with: the question's own starter for the language if
+ * it has one, and the language's otherwise. Both sides ask this, the server to
+ * open a room and the browser to tell whether anybody has typed yet.
+ */
+const starterFor = (language, question) => question?.starters?.[language] ?? LANGUAGES[language].starter;
+
+module.exports = { LANGUAGES, DEFAULT_LANGUAGE, starterFor };

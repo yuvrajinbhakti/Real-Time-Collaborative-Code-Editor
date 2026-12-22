@@ -25,6 +25,7 @@ const ACTIONS = {
     LANGUAGE: 'language', // either direction: the room's language changed
     RUN_STARTED: 'run-started', // somebody pressed Run, in their own browser
     RUN_RESULT: 'run-result', // what that run printed, as text, for everyone else
+    QUESTION: 'question', // host -> server: put this question to the room, answered yes or no; server -> everyone: it is
 };
 
 module.exports = ACTIONS;

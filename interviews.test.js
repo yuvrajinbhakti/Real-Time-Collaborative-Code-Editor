@@ -1,6 +1,6 @@
 /**
- * What an interview is, apart from its document: who created it, and what
- * language it is in.
+ * What an interview is, apart from its document: who created it, what
+ * language it is in, and what question it was put.
  *
  * Run with `npm run test:server`. No Redis: the store is a Map with the two
  * methods this module uses, which is enough to check that a restarted process
@@ -132,6 +132,56 @@ test('a damaged record in the store is treated as no record', async () => {
     store.data.set(`interview:${roomId}`, junk);
     assert.equal(await interviews.find(roomId), null, `trusted ${junk}`);
   }
+});
+
+test('an interview can be put a question from the bank, one of its own, or none', async () => {
+  const interviews = fresh();
+  const { roomId } = await interviews.create();
+  assert.equal(await interviews.questionOf(roomId), null);
+
+  const fromBank = await interviews.setQuestion(roomId, { id: 'pair-sum' });
+  assert.equal(fromBank.question.id, 'pair-sum');
+  assert.ok(fromBank.question.starters.python.length > 0);
+  assert.deepEqual(await interviews.questionOf(roomId), fromBank.question);
+
+  for (const bad of [{ id: 'no-such-question' }, { title: '', prompt: 'p' }, 'pair-sum', undefined, 42]) {
+    assert.equal(await interviews.setQuestion(roomId, bad), null, `accepted ${JSON.stringify(bad)}`);
+  }
+  assert.equal((await interviews.questionOf(roomId)).id, 'pair-sum');
+
+  const own = { title: 'Mine', prompt: 'Do it.' };
+  assert.deepEqual(await interviews.setQuestion(roomId, { title: ' Mine ', prompt: 'Do it.' }), { question: own });
+  assert.deepEqual(await interviews.questionOf(roomId), own);
+
+  assert.deepEqual(await interviews.setQuestion(roomId, null), { question: null });
+  assert.equal(await interviews.questionOf(roomId), null);
+});
+
+test('a room nobody created cannot be put a question', async () => {
+  const interviews = fresh();
+
+  assert.equal(await interviews.setQuestion('e2e-anything', { id: 'pair-sum' }), null);
+  assert.equal(await interviews.questionOf('e2e-anything'), null);
+});
+
+test('with a store, a restarted process finds the question, and distrusts one it would not have kept', async () => {
+  const store = fakeStore();
+  const before = fresh();
+  before.use(store);
+  const { roomId } = await before.create();
+  await before.setQuestion(roomId, { title: 'Mine', prompt: 'Do it.' });
+
+  const after = fresh();
+  after.use(store);
+  assert.deepEqual(await after.questionOf(roomId), { title: 'Mine', prompt: 'Do it.' });
+
+  const key = `interview:${roomId}`;
+  const record = JSON.parse(store.data.get(key));
+  store.data.set(key, JSON.stringify({ ...record, question: { id: 'no-such-question' } }));
+  const later = fresh();
+  later.use(store);
+  assert.equal(await later.questionOf(roomId), null);
+  assert.equal((await later.find(roomId)).roomId, roomId);
 });
 
 test('the last run is remembered for whoever joins next', async () => {

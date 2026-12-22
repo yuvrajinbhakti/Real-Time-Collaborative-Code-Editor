@@ -9,6 +9,7 @@
 const rateLimit = require('express-rate-limit');
 const interviews = require('./interviews');
 const hostCookie = require('./host-cookie');
+const questions = require('./questions');
 
 /*
  * Neither server sets `trust proxy`, so behind the host's proxy every visitor
@@ -31,6 +32,20 @@ const reading = rateLimit({
   legacyHeaders: false,
   message: { message: 'Too many requests. Try again shortly.' },
 });
+
+/**
+ * Whether this request comes from the interview's host.
+ *
+ * When it does, the cookie is sent again with a new expiry, so the browser's
+ * copy lapses an hour after the last use rather than an hour after creation,
+ * the same rule the server applies to its own record.
+ */
+async function fromHost(req, res, roomId) {
+  const secret = hostCookie.read(req.headers.cookie, roomId);
+  const host = await interviews.isHost(roomId, secret);
+  if (host) res.cookie(hostCookie.name(roomId), secret, hostCookie.options());
+  return host;
+}
 
 function attach(app) {
   app.post('/api/interviews', creating, async (req, res) => {
@@ -59,17 +74,32 @@ function attach(app) {
         return;
       }
 
-      const secret = hostCookie.read(req.headers.cookie, roomId);
-      const host = await interviews.isHost(roomId, secret);
-      // Sent again with a new expiry, so the browser's copy lapses an hour
-      // after the last use rather than an hour after creation, the same
-      // rule the server applies to its own record.
-      if (host) res.cookie(hostCookie.name(roomId), secret, hostCookie.options());
-
+      const host = await fromHost(req, res, roomId);
       res.json({ ...interview, role: host ? 'host' : 'guest' });
     } catch (error) {
       console.error('[interviews] lookup failed:', error.message);
       res.status(500).json({ message: 'Could not load the interview.' });
+    }
+  });
+
+  // The bank, for whoever is choosing from it. A candidate is sent the one
+  // question that was chosen, over the socket, and cannot ask for the rest.
+  app.get('/api/interviews/:roomId/questions', reading, async (req, res) => {
+    try {
+      const { roomId } = req.params;
+      if (!(await interviews.find(roomId))) {
+        res.status(404).json({ message: 'This interview does not exist or has expired.' });
+        return;
+      }
+      if (!(await fromHost(req, res, roomId))) {
+        res.status(403).json({ message: 'Only the interviewer can see the questions.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ questions: questions.list() });
+    } catch (error) {
+      console.error('[interviews] questions failed:', error.message);
+      res.status(500).json({ message: 'Could not load the questions.' });
     }
   });
 }
