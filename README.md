@@ -135,6 +135,7 @@ else.
 
 ```bash
 npm run test:server    # roles, language, questions, notes, recording and run relay, against a real socket server
+npm run test:browser   # two people in one interview in a headless Chromium (after `npm run build`)
 ```
 
 ## AI code review

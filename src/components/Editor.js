@@ -9,7 +9,7 @@ import 'codemirror/mode/go/go';
 import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
 import { Client } from 'ot-core/client';
-import { collaborate } from 'ot-core/codemirror5';
+import { applyOperation, collaborate } from 'ot-core/codemirror5';
 import { Presence, track } from 'ot-core/presence';
 import { attachHistory } from 'ot-core/undo';
 import ACTIONS from '../Actions';
@@ -200,12 +200,36 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             // CodeMirror's own undo would undo *everyone's* edits, because from
             // its point of view a remote operation is just another change to the
             // document. The collaborative stack undoes only your own.
+            //
+            // It undoes them in the client, and sends that to the room, and
+            // hands back what it did. Putting that into the editor is this
+            // code's job: for a long time nothing did, so an undo took the
+            // text away for everybody else and left it on the screen of
+            // whoever pressed the key, and every edit after it went in at
+            // the wrong place.
+            const step = (which) => () => {
+                const op = history[which]();
+                if (op) applyOperation(cm, op);
+            };
+            const undo = step('undo');
+            const redo = step('redo');
+            // Every key CodeMirror gives to its own history, so none of them
+            // reaches it. The last three would undo a selection, and then go on
+            // to undo edits, other people's included.
+            const nothing = () => {};
             cm.setOption('extraKeys', {
                 ...(cm.getOption('extraKeys') || {}),
-                'Ctrl-Z': () => history.undo(),
-                'Cmd-Z': () => history.undo(),
-                'Shift-Ctrl-Z': () => history.redo(),
-                'Shift-Cmd-Z': () => history.redo(),
+                'Ctrl-Z': undo,
+                'Cmd-Z': undo,
+                'Shift-Ctrl-Z': redo,
+                'Shift-Cmd-Z': redo,
+                'Ctrl-Y': redo,
+                'Cmd-Y': redo,
+                'Ctrl-U': nothing,
+                'Cmd-U': nothing,
+                'Shift-Ctrl-U': nothing,
+                'Shift-Cmd-U': nothing,
+                'Alt-U': nothing,
             });
 
             detachEditor = collaborate(cm, client);

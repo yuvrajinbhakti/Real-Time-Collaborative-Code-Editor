@@ -853,3 +853,24 @@ test('a starter is not pointed out as a block of text, and nothing a browser sen
     [['bulk', 'sam', 200]]
   );
 });
+
+test('an edit the room would not take is counted as refused, not as a duplicate', async () => {
+  const metrics = require('./services/metrics');
+  metrics.init();
+  const counted = async (outcome) => {
+    const line = (await metrics.text()).split('\n').find((l) => l.startsWith('collab_operations_total') && l.includes(`outcome="${outcome}"`));
+    return line ? Number(line.split(' ').pop()) : 0;
+  };
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  const before = { rejected: await counted('rejected'), duplicate: await counted('duplicate') };
+
+  // Written against a revision the room has not reached.
+  const answer = await type(socket, roomId, started.revision + 50, 1, inserting(0, 'x'));
+  assert.equal(answer.type, 'error');
+  assert.equal(otRooms.document(roomId), started.document);
+
+  assert.equal(await counted('rejected'), before.rejected + 1);
+  assert.equal(await counted('duplicate'), before.duplicate);
+});

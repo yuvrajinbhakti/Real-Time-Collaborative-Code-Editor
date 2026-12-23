@@ -96,6 +96,7 @@
     "docker:clean": "docker system prune -af && docker volume prune -f",
     "test:convergence": "node test-convergence.mjs local",
     "test:server": "node --test services/*.test.js ./*.test.js",
+    "test:browser": "node e2e/two-people.mjs",
     "chaos": "node chaos/chaos.mjs",
     "chaos:selftest": "SELFTEST=1 node chaos/chaos.mjs"
   },

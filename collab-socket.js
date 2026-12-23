@@ -410,10 +410,13 @@ function attach(io) {
             // too far behind to rebase), and a duplicate resend that changed
             // nothing. A rising rejection rate is the signal that the retention
             // window is too small.
-            metrics.recordOperation(
-                result.error ? 'rejected' : result.broadcast ? 'applied' : 'duplicate',
-                seconds
-            );
+            // A refusal comes back in two shapes: `error` when the room is not
+            // open here at all, and an acknowledgement of type `error` when it
+            // is and would not take the edit. Read as one shape, the second
+            // was counted as a duplicate, which is the figure meant to say
+            // nothing went wrong.
+            const refused = Boolean(result.error) || result.ack?.type === 'error';
+            metrics.recordOperation(refused ? 'rejected' : result.broadcast ? 'applied' : 'duplicate', seconds);
 
             if (result.error) {
                 socket.emit(ACTIONS.OT_ERROR, { reason: result.error });
