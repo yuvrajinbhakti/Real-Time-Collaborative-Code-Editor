@@ -4,6 +4,7 @@ import { interviewAddress, jsonOrNull } from '../api';
 import limits from '../limits';
 import QuestionMeta from './QuestionMeta';
 import QuestionText from './QuestionText';
+import { useModal } from './useModal';
 
 const { MAX_QUESTION_TITLE, MAX_QUESTION_PROMPT } = limits;
 
@@ -20,7 +21,7 @@ const { MAX_QUESTION_TITLE, MAX_QUESTION_PROMPT } = limits;
  * again when the question is used: a candidate can start typing while this is
  * open, and a tick the interviewer never made must not clear what they typed.
  */
-const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose }) => {
+const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose, returnFocusTo }) => {
     const currentOwn = current && !current.id ? current : null;
     // undefined while asking, null when it could not be had.
     const [bank, setBank] = useState(undefined);
@@ -42,13 +43,7 @@ const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose }) => 
         };
     }, [roomId]);
 
-    useEffect(() => {
-        const onKey = (event) => {
-            if (event.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [onClose]);
+    const modal = useModal(onClose, returnFocusTo);
 
     const picked = bank?.find((question) => question.id === pickedId) ?? bank?.[0];
     let choice = null;
@@ -67,7 +62,7 @@ const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose }) => 
     };
 
     return (
-        <div className="iv-dialogBackdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+        <div ref={modal} className="iv-dialogBackdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
             <div className="iv-dialog" role="dialog" aria-modal="true" aria-labelledby="question-picker-title">
                 <header className="iv-dialogHead">
                     <h2 id="question-picker-title">Choose a question</h2>

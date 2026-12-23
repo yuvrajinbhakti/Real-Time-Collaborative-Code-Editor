@@ -20,6 +20,12 @@ import './remote-cursors.css';
 const { LANGUAGES } = languages;
 const { MAX_DOCUMENT } = limits;
 
+/** Keys that are held with another and are not a key press of their own. */
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
+
+/** How long the way out is shown to somebody who has just arrived in the editor by keyboard. */
+const WAY_OUT_HINT_MS = 5000;
+
 /**
  * The editor, now sending edits instead of documents.
  *
@@ -102,12 +108,56 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
                     // Until the room's text has arrived there is nothing to
                     // type into: whatever went in would be replaced by it.
                     readOnly: true,
+                    screenReaderLabel: 'Code editor. Press Escape, then Tab, to move out of it.',
                     extraKeys: {
                         'Ctrl-Enter': () => told.current.onRun?.(),
                         'Cmd-Enter': () => told.current.onRun?.(),
                     },
                 }
             );
+            const cm = editorRef.current;
+            /*
+             * The way out for somebody using the keyboard. Tab indents, as it
+             * has to in a code editor, so there was none: the keyboard went
+             * into the editor and never reached Run. Escape, then Tab or
+             * Shift-Tab, is left to the browser, which moves on. Any other key
+             * after Escape and Tab indents again.
+             */
+            let leaving = false;
+            let byMouse = false;
+            let hintTimer = null;
+            // Said where it is news: for a few seconds when the keyboard
+            // arrives in the editor without a click, and after Escape for as
+            // long as Tab would leave. Not all the time, over the code.
+            const hint = (shown, forMs) => {
+                clearTimeout(hintTimer);
+                cm.getWrapperElement().classList.toggle('shows-wayOut', shown);
+                if (shown && forMs) hintTimer = setTimeout(() => hint(leaving), forMs);
+            };
+            const stay = () => {
+                leaving = false;
+                hint(false);
+            };
+            cm.on('keydown', (instance, event) => {
+                // Escape that ends a composition is the input method's, not a step towards the door.
+                if (MODIFIER_KEYS.has(event.key) || event.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Tab' && leaving) event.codemirrorIgnore = true;
+                leaving = event.key === 'Escape';
+                hint(leaving);
+            });
+            // Escape, then a click or time spent elsewhere, and Tab indents again.
+            cm.on('mousedown', () => {
+                byMouse = true;
+                stay();
+            });
+            cm.on('blur', () => {
+                byMouse = false;
+                stay();
+            });
+            cm.on('focus', () => {
+                if (!byMouse) hint(true, WAY_OUT_HINT_MS);
+                byMouse = false;
+            });
         }
 
         // What the page around the editor may do to the document. Replacing it

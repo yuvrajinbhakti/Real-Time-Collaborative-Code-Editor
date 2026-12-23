@@ -70,8 +70,95 @@
             } finally {
                 URL.revokeObjectURL(url);
             }
+            // A promise that failed with nobody waiting for it. It used to
+            // fail in silence, and the program was reported as having finished.
+            // Listened for from here, so that it is only this program's.
+            self.addEventListener('unhandledrejection', (event) => {
+                event.preventDefault();
+                report(event.reason);
+                done('error');
+            });
+            const idle = countTimers();
             began = performance.now();
             await self.__program();
+            await idle();
+        }
+
+        /*
+         * A program is not over when its last line has run: what it left for
+         * later is part of it. Returning from the top level used to be the
+         * end, so `setTimeout(() => console.log('late'), 100)` printed
+         * nothing and was reported as finished.
+         *
+         * So the program's timers are counted, and it has finished when none
+         * is left to run. An interval nobody clears never is, and is stopped
+         * by the time limit like any other program that does not end. Timers
+         * are all that is counted: something else left running with nobody
+         * awaiting it, a file being read, say, is still cut off.
+         *
+         * @returns {() => Promise<void>} resolves once nothing is waiting
+         */
+        function countTimers() {
+            const { setTimeout: later, setInterval: every, clearTimeout: forget } = self;
+            const waiting = new Set();
+            let nothingLeft = null;
+            let looking = false;
+            // Not at once, but two turns on, and only if nothing was set in
+            // them. One turn lets the promises a callback left behind run
+            // and set their own timers; the browser reports a promise that
+            // failed with nobody waiting in a turn of its own, queued behind
+            // the first of these, and the second lets it be heard first.
+            const settle = () => {
+                if (waiting.size > 0 || !nothingLeft || looking) return;
+                looking = true;
+                later(() => later(() => {
+                    looking = false;
+                    if (waiting.size === 0) nothingLeft();
+                }, 0), 0);
+            };
+            const callable = (callback) => {
+                // The browser would take a string and evaluate it. Nothing is evaluated here.
+                if (typeof callback !== 'function') throw new TypeError('A timer needs a function to call');
+                return callback;
+            };
+            // Settled even when the callback throws: the Worker reports the
+            // error, which ends the program first unless the program has
+            // said it will handle its own.
+            self.setTimeout = (callback, delay, ...values) => {
+                callable(callback);
+                const id = later(() => {
+                    waiting.delete(id);
+                    try {
+                        callback(...values);
+                    } finally {
+                        settle();
+                    }
+                }, delay);
+                waiting.add(id);
+                return id;
+            };
+            self.setInterval = (callback, delay, ...values) => {
+                callable(callback);
+                const id = every(() => {
+                    try {
+                        callback(...values);
+                    } finally {
+                        settle();
+                    }
+                }, delay);
+                waiting.add(id);
+                return id;
+            };
+            // Either clears either: the two kinds share their numbers.
+            self.clearTimeout = self.clearInterval = (id) => {
+                forget(id);
+                if (waiting.delete(id)) settle();
+            };
+            return () =>
+                new Promise((resolve) => {
+                    nothingLeft = resolve;
+                    settle();
+                });
         }
 
         /*

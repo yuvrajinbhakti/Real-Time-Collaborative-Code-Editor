@@ -30,7 +30,10 @@ export const initSocket = async () => {
         'force new connection': true,
         reconnectionAttempts: Infinity,
         timeout: 10000,
-        transports: ['websocket', 'polling']
+        transports: ['websocket', 'polling'],
+        // Without this the second transport is never tried: behind a proxy
+        // that does not pass a WebSocket through, the room never connected.
+        tryAllTransports: true,
     };
     
     const backendUrl = backendOrigin();

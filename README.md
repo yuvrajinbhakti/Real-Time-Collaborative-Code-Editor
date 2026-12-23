@@ -114,9 +114,14 @@ else.
   the output goes to everyone in the room. Nothing runs on the server. The
   program gets a sandboxed frame with an origin of its own and a policy that
   allows it no network connection at all, a Worker that is killed after five
-  seconds, and 64K of output. Python is [Pyodide](https://pyodide.org), served
+  seconds, and 64K of output. A JavaScript program has finished when its
+  timers have, not when its last line has run, and a promise that fails with
+  nobody waiting for it is an error. Python is [Pyodide](https://pyodide.org), served
   from this server rather than a CDN; the page downloads it once and hands it
   to the sandbox, because a frame with no origin gets no browser cache.
+- **Keyboard.** Tab indents in the editor; Escape and then Tab (or Shift-Tab)
+  moves out of it. An open dialog is the only thing on the page that can be
+  reached, and closing it puts the keyboard back where it was.
 - **Question.** The interviewer puts a question to the room: one of ten in
   `questions.js`, each with a JavaScript and a Python starter, or one typed in
   on the spot. Everybody sees it beside the editor. The candidate's browser is
@@ -170,6 +175,12 @@ curl https://real-time-code-editor-codebuddy.onrender.com/api/ai-review/status
 Only the interviewer's cookie gets a review. Nothing reviewed is kept beyond a
 cache of answers, and nothing about a review is sent to the room. Responses
 are rate-limited per interview and per address.
+
+When there is no review the interviewer is told which kind of failure it was:
+too many asked for, not set up, the provider out of allowance or in trouble
+itself (503), the provider refusing (502, with its reason in the server's log), a reply that
+could not be read, or one that took too long. A reply that is not a review is
+never shown as one.
 
 ## Metrics
 

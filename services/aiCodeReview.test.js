@@ -86,3 +86,110 @@ test("reports Google's reason when the request is refused", async () => {
     /Gemini API error: models\/gemini-old is not found/
   );
 });
+
+test('a refusal for being out of allowance is told apart from any other', async () => {
+  const refusal = (status) => ({ ok: false, status, statusText: 'No', json: async () => ({ error: { message: 'no' } }) });
+
+  stubFetch(refusal(429));
+  await assert.rejects(loadService().callGeminiAPI('review this'), { code: 'provider-busy' });
+  stubFetch(refusal(404));
+  await assert.rejects(loadService().callGeminiAPI('review this'), { code: 'provider' });
+  // Google's own trouble is not a refusal of this request, and asking again may work.
+  stubFetch(refusal(503));
+  await assert.rejects(loadService().callGeminiAPI('review this'), { code: 'provider-down' });
+  // A refusal that is not JSON is still a refusal, not a crash while reading it.
+  stubFetch({ ok: false, status: 502, statusText: 'Bad Gateway', json: async () => JSON.parse('<html>') });
+  await assert.rejects(loadService().callGeminiAPI('review this'), /Gemini API error: Bad Gateway/);
+});
+
+test('a review being made, or already made, is not asked for or counted a second time', async () => {
+  const service = loadService();
+  const reply = answer([{ text: JSON.stringify({ overall_score: 70, summary: 'fine', issues: [] }) }]);
+  let waiting;
+  const calls = [];
+  global.fetch = (url) => {
+    calls.push(String(url));
+    return new Promise((resolve) => {
+      waiting = () => resolve(reply);
+    });
+  };
+  const asker = { userId: 'one-interview' };
+
+  const first = service.analyzeCode('x = 1', 'python', asker);
+  const second = service.analyzeCode('x = 1', 'python', asker);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1, 'the same review was asked for twice while the first was under way');
+  waiting();
+  assert.equal(await first, await second);
+
+  assert.equal(await service.analyzeCode('x = 1', 'python', asker), await first);
+  assert.equal(calls.length, 1, 'a review already made was asked for again');
+  assert.equal(service.rateLimitTracker.get('one-interview').length, 1, 'only the review that was made is counted');
+
+  // Different code is a different review.
+  const other = service.analyzeCode('x = 2', 'python', asker);
+  await new Promise((resolve) => setImmediate(resolve));
+  waiting();
+  await other;
+  assert.equal(calls.length, 2);
+
+  // And one that failed is not remembered as under way: asking again asks again.
+  global.fetch = async () => ({ ok: false, status: 503, statusText: 'Down', json: async () => ({}) });
+  await assert.rejects(service.analyzeCode('x = 3', 'python', asker), { code: 'provider-down' });
+  assert.equal(service.underWay.size, 0);
+  stubFetch(reply);
+  assert.equal((await service.analyzeCode('x = 3', 'python', asker)).overall_score, 70);
+});
+
+test('a reply that is not a review is an error, not a review made up in its place', () => {
+  const service = loadService();
+  for (const reply of ['I could not review this.', '', '[]', '{"overall_score": 80', 'null']) {
+    assert.throws(() => service.parseAIResponse(reply, 'x = 1', 'python'), { code: 'unreadable' }, reply);
+  }
+});
+
+test('each part of a review is what the page will treat it as, whatever the model sent', () => {
+  const review = loadService().parseAIResponse(
+    '```json\n' +
+      JSON.stringify({
+        overall_score: 'high',
+        summary: { text: 'fine' },
+        issues: [
+          { type: 'bugs', severity: 'high', line: 3, column: 4, message: 'off by one', suggestion: 'use <=', code_snippet: 'i < n' },
+          { type: ['bugs'], severity: 5, line: 'three', message: { text: 'x' }, suggestion: null },
+          'an issue that is only a sentence',
+          null,
+        ],
+        positive_aspects: 'clear names',
+        recommendations: ['add tests', { text: 'x' }, 7],
+        complexity_analysis: { cyclomatic_complexity: 4, maintainability_index: 'good' },
+      }) +
+      '\n```',
+    'a\nb',
+    'python'
+  );
+
+  assert.equal(review.overall_score, 0);
+  assert.equal(review.summary, 'No summary provided');
+  assert.equal(review.issues.length, 2);
+  assert.deepEqual(
+    review.issues.map(({ type, severity, line, message, suggestion }) => ({ type, severity, line, message, suggestion })),
+    [
+      { type: 'bugs', severity: 'high', line: 3, message: 'off by one', suggestion: 'use <=' },
+      { type: 'general', severity: 'medium', line: 1, message: 'No message provided', suggestion: 'No suggestion provided' },
+    ]
+  );
+  assert.deepEqual(review.positive_aspects, []);
+  assert.deepEqual(review.recommendations, ['add tests']);
+  assert.equal(review.metadata.line_count, 2);
+  assert.deepEqual(
+    review.issues.map(({ column, code_snippet }) => [column, typeof code_snippet]),
+    [[4, 'string'], [0, 'string']]
+  );
+  assert.equal(review.complexity_analysis.cyclomatic_complexity, 4);
+  assert.equal(review.complexity_analysis.maintainability_index, 0);
+
+  const scored = (overall_score) =>
+    loadService().parseAIResponse(JSON.stringify({ overall_score, issues: [] }), 'a', 'python').overall_score;
+  assert.deepEqual([scored(250), scored(-3), scored(64)], [100, 0, 64]);
+});

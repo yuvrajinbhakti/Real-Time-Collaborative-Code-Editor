@@ -162,12 +162,27 @@ footer a:hover {
     background: #282a36;
 }
 
+/* Beside the room, and never more than two fifths of it: at a fixed 450px,
+   with a question and the notes open, the editor was left about 170px. */
 .aiResultsWrap {
-    width: 450px;
-    min-width: 450px;
+    flex: none;
+    width: min(450px, 40%);
     background: #1e1e1e;
     border-left: 1px solid #333;
     overflow-y: auto;
+}
+
+/* Where there is no room beside, over the room instead. */
+@media (max-width: 900px) {
+    .aiResultsWrap {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 15;
+        width: min(450px, 100%);
+        box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+    }
 }
 
 .aiReviewBtn {

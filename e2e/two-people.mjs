@@ -50,7 +50,7 @@ let serverLog = '';
 
 /** Start the server and resolve once it answers. */
 async function startServer() {
-    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT, GEMINI_API_KEY: '', OPENAI_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => (serverLog += chunk));
     child.stderr.on('data', (chunk) => (serverLog += chunk));
     for (let i = 0; i < 100; i++) {
@@ -384,6 +384,20 @@ try {
     r = await js(`const x = await new Promise((r) => setTimeout(() => r(42), 50));\nconsole.log(x);\n`);
     check('top-level await works', r.output.trim() === '42', JSON.stringify(r.output));
 
+    // --- a program is not over until what it left for later has run
+    r = await js(`setTimeout(() => console.log('late'), 100);\nPromise.resolve().then(() => setTimeout(() => console.log('chained'), 20));\nconsole.log('now');\n`);
+    check('what a program leaves for later is run before it is called finished', r.output === 'now\nchained\nlate\n' && r.status.includes('Finished'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`let n = 0;\nconst id = setInterval(() => { console.log(++n); if (n === 3) clearInterval(id); }, 10);\n`);
+    check('an interval runs until it is cleared', r.output === '1\n2\n3\n' && r.status.includes('Finished'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`Promise.reject(new Error('nobody caught this'));\nconsole.log('before');\n`);
+    check('a promise that fails with nobody waiting is an error, and says so', r.status.includes('error') && r.output.includes('before') && r.output.includes('Error: nobody caught this'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`setTimeout(() => { throw new Error('in a timer'); }, 10);\n`);
+    check('so is an error thrown later', r.status.includes('error') && r.output.includes('in a timer'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`setTimeout("console.log('from text')", 10);\n`);
+    check('a timer given text to run, which nothing here will run, is told so', r.status.includes('error') && r.output.includes('A timer needs a function') && !r.output.includes('from text'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`setInterval(() => {}, 100);\nconsole.log('ticking');\n`);
+    check('an interval nobody clears is stopped by the time limit', r.status.includes('Stopped after 5 seconds') && r.output.includes('ticking'), `${r.status} | ${JSON.stringify(r.output)}`);
+
     // --- the question
     const panel = (who) => who.evaluate(`document.querySelector('.iv-questionTitle')?.textContent ?? null`);
     const bankRequest = (who) => who.evaluate(`fetch(location.pathname.replace('/interview/', '/api/interviews/') + '/questions').then(async (r) => r.status + ' ' + Object.keys(await r.json()).join(','))`);
@@ -486,6 +500,77 @@ try {
     check('Java disables Run and says why', await host.evaluate(`__button('Run').disabled && document.querySelector('.iv-outputNote').textContent.includes('Java cannot be run')`));
     check('guest Run is disabled too', await guest.until(`__button('Run').disabled`, 'guest run disabled', 3000).catch(() => false));
 
+    // --- the keyboard gets out of the editor, and cannot get behind a dialog
+    const inEditor = `Boolean(document.activeElement?.closest('.CodeMirror'))`;
+    const untabbed = await host.evaluate('__code()');
+    await focusEditor(host);
+    await press(host, 'Tab', 'Tab', 9);
+    check('Tab in the editor indents', (await host.evaluate(inEditor)) && (await host.evaluate('__code()')) !== untabbed);
+    await press(host, 'z', 'KeyZ', 90, 2);
+    await host.until(`__code() === ${JSON.stringify(untabbed)}`, 'the indent to be undone');
+    await press(host, 'Escape', 'Escape', 27);
+    check('Escape says what it has armed', await host.evaluate(`document.querySelector('.CodeMirror').classList.contains('shows-wayOut')`));
+    // Escape, then a change of mind: back to the code with the mouse, where Tab is an indent again.
+    const spot = JSON.parse(await host.evaluate(`(() => { const box = document.querySelector('.CodeMirror').getBoundingClientRect(); return JSON.stringify({ x: box.left + box.width / 2, y: box.top + box.height / 2 }); })()`));
+    for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...spot, button: 'left', clickCount: 1 }, host.sessionId);
+    }
+    await press(host, 'Tab', 'Tab', 9);
+    check('Escape, a click in the code, then Tab is an indent again', (await host.evaluate(inEditor)) && (await host.evaluate('__code()')) !== untabbed);
+    await press(host, 'z', 'KeyZ', 90, 2);
+    await host.until(`__code() === ${JSON.stringify(untabbed)}`, 'the second indent to be undone');
+    await focusEditor(host);
+    await press(host, 'Escape', 'Escape', 27);
+    await press(host, 'Tab', 'Tab', 9);
+    check('Escape then Tab leaves the editor, and types nothing', !(await host.evaluate(inEditor)) && (await host.evaluate('__code()')) === untabbed, await host.evaluate(`document.activeElement.tagName + '.' + document.activeElement.className`));
+    await focusEditor(host);
+    await press(host, 'Escape', 'Escape', 27);
+    await press(host, 'Tab', 'Tab', 9, 8);
+    check('and Shift-Tab leaves it the other way', !(await host.evaluate(inEditor)) && (await host.evaluate('__code()')) === untabbed);
+    check('the editor says how to leave it', (await host.evaluate(`document.querySelector('.CodeMirror textarea').getAttribute('aria-label')`)).includes('Escape, then Tab'));
+
+    await host.evaluate(`__button('Choose a question').focus(); __button('Choose a question').click()`);
+    // The dialog is drawn a moment before it has taken the page over.
+    const taken = await host.until(`document.querySelector('.iv-dialog') && document.querySelector('.iv-main').inert`, 'the picker to take the page over', 3000).catch(() => false);
+    check('behind an open dialog the page cannot be reached, and the keyboard is in the dialog', Boolean(taken) && await host.evaluate(`document.querySelector('.iv-side').inert && Boolean(document.activeElement.closest('.iv-dialog'))`));
+    await press(host, 'Escape', 'Escape', 27);
+    await host.until(`!document.querySelector('.iv-dialog')`, 'the picker to close on Escape');
+    check('closing it gives back the page, and the keyboard to what opened it', (await host.until(`!document.querySelector('.iv-main').inert && !document.querySelector('.iv-side').inert && document.activeElement === __button('Choose a question')`, 'the page to be given back', 3000).catch(() => false)) === true);
+
+    // --- a review that cannot be had says so, and asking again sends the code as it is now
+    await host.evaluate(`(() => {
+        window.__reviewed = [];
+        const real = window.fetch;
+        window.fetch = (address, init) => {
+            if (String(address).includes('/api/ai-review/create')) __reviewed.push(JSON.parse(init.body).code);
+            return real(address, init);
+        };
+        __button('AI review').click();
+        return true;
+    })()`);
+    check('a review that cannot be had says so, and offers to try again', (await host.until(`Boolean(document.querySelector('.aiResultsWrap [role="alert"]')) && Boolean(__button('Try again'))`, 'the review to fail', 5000).catch(() => false)) === true, await host.evaluate(`document.querySelector('.aiResultsWrap')?.textContent.slice(0, 200)`));
+    const measure = async () => JSON.parse(await host.evaluate(`JSON.stringify({ page: innerWidth, editor: document.querySelector('.iv-editor').offsetWidth, review: document.querySelector('.aiResultsWrap').offsetWidth, over: getComputedStyle(document.querySelector('.aiResultsWrap')).position === 'fixed' })`));
+    const narrow = await measure();
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, host.sessionId);
+    const wide = await measure();
+    await send('Emulation.clearDeviceMetricsOverride', {}, host.sessionId);
+    check('on a wide screen the review sits beside the room and takes no more than two fifths of it', !wide.over && wide.review <= wide.page * 0.4 + 1 && wide.editor >= 300, JSON.stringify(wide));
+    check('on a narrow one it lies over the room and takes nothing from the editor', narrow.over && narrow.page <= 900 && narrow.review <= narrow.page, JSON.stringify(narrow));
+    await focusEditor(host);
+    await typeKeys(host, '// typed since\n');
+    await host.until(`__code().startsWith('// typed since')`, 'the typing to land');
+    await host.evaluate(`__button('Try again').click()`);
+    await host.until(`__reviewed.length === 2`, 'the second review to be asked for');
+    const reviewed = await host.evaluate('__reviewed');
+    check('asking again reviews the code as it is now', reviewed[0] === untabbed && reviewed[1] === (await host.evaluate('__code()')) && reviewed[1].startsWith('// typed since'), JSON.stringify(reviewed.map((code) => code.slice(0, 20))));
+    await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
+    await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close');
+    check('closing the review while typing leaves the keyboard in the code', await host.evaluate(inEditor));
+    await host.evaluate(`__button('AI review').click()`);
+    check('opening the review brings the keyboard into it', (await host.until(`Boolean(document.activeElement?.closest('.aiResultsWrap'))`, 'the keyboard to reach the review', 3000).catch(() => false)) === true);
+    await press(host, 'Escape', 'Escape', 27);
+    check('Escape there closes it and hands the keyboard back', (await host.until(`!document.querySelector('.aiResultsWrap') && document.activeElement === __button('AI review')`, 'the review to close on Escape', 3000).catch(() => false)) === true, await host.evaluate(`document.activeElement.tagName + '.' + document.activeElement.textContent.slice(0, 20)`));
+
     // --- more code than a room may hold
     const before = await host.evaluate('__code()');
     await host.evaluate(`__type('x'.repeat(${MAX_DOCUMENT + 1}))`);
@@ -499,6 +584,8 @@ try {
     const stranger = await person('stranger');
     await stranger.goto(`${BASE}/interview/not-a-real-interview`);
     check('unknown interview says so', await stranger.until(`document.body.textContent.includes('does not exist or has expired')`, 'missing page', 4000).catch(() => false));
+    await stranger.goto(`${BASE}/nowhere/at-all`);
+    check('an address nothing is at says so, under the product’s own name', (await stranger.until(`document.body.textContent.includes('nothing at this address')`, 'the not-found page', 4000).catch(() => false)) === true && (await stranger.evaluate('document.title')) === 'Coding interview room', await stranger.evaluate('document.title'));
     await stranger.goto(`${BASE}/editor/some-old-room`);
     check('old /editor link does not crash', await stranger.until(`document.body.textContent.length > 20 && location.pathname`, 'old link', 4000).catch(() => false), await stranger.evaluate('location.pathname'));
 
@@ -578,11 +665,11 @@ try {
     const summary = await host.evaluate(`document.querySelector('.iv-replaySummary').textContent`);
     const listed = await host.evaluate(`[...document.querySelectorAll('.iv-replayItem')].map((b) => b.textContent)`);
     check('the summary counts the paste and the time away', /\b1 paste\b/.test(summary) && /\b1 time away\b/.test(summary), summary);
-    // Five times this script put text into the host's editor in one go (four programs and a room's
+    // Ten times this script put text into the host's editor in one go (nine programs and a room's
     // worth of one letter), and those are listed.
     // The seven starters the page swapped in for a language or a question are not.
     const blocks = listed.filter((line) => line.includes('arrived at once'));
-    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b5 blocks of text at once\b/.test(summary) && blocks.length === 5 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
+    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b10 blocks of text at once\b/.test(summary) && blocks.length === 10 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
     check('the paste is listed with who and how much', listed.some((line) => line.includes('Arjun pasted 120 characters')), listed.filter((line) => line.includes('paste')).join(' | '));
     check('the time away is listed with how long', listed.some((line) => /Arjun was away from the page for [12] s/.test(line)), listed.filter((line) => line.includes('away')).join(' | '));
     check('so is who came and went, what was run and what was asked', ['Priya joined', 'Arjun joined', 'Priya left the room', 'ran the code', 'set the question', 'switched to Python'].every((part) => listed.some((line) => line.includes(part))), listed.join(' | ').slice(0, 600));
@@ -605,7 +692,7 @@ try {
     check('playing runs to the end by itself', await host.until(`__button('Play again')`, 'the playback to finish', 120000).catch(() => false) && (await replayText(host)) === (await host.evaluate('__code()')), `${Math.round((Date.now() - played) / 1000)} s to play ${listed.length} listed events`);
     check('watching changed nothing in the room', (await guest.evaluate('__code()')) === (await host.evaluate('__code()')) && (await guest.evaluate('__code()')).startsWith('!' + pasted));
     await host.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
-    check('Escape closes it and hands the keyboard back', await host.until(`!document.querySelector('.iv-replayCode')`, 'the playback to close', 3000).catch(() => false) && await host.evaluate(`document.activeElement === __button('Playback')`));
+    check('Escape closes it and hands the keyboard back', (await host.until(`!document.querySelector('.iv-replayCode') && document.activeElement === __button('Playback')`, 'the playback to close', 3000).catch(() => false)) === true);
     check('none of it is in the page the candidate has', !(await guest.evaluate(`document.documentElement.outerHTML`)).includes('iv-replay'));
 
     // --- undo and redo, with real keys

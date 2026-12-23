@@ -3,6 +3,7 @@ import Codemirror from 'codemirror';
 import { interviewAddress } from '../api';
 import languages from '../languages';
 import replaying from '../replay';
+import { useModal } from './useModal';
 
 const { LANGUAGES } = languages;
 const { replayOf, countBy, markersOf, describe, clock, FLAGGED, BULK_CHARS } = replaying;
@@ -79,7 +80,7 @@ function lastChangedBy(events, count) {
  * does not make anybody sit through a silence: a wait for the next event is
  * cut to a second.
  */
-const Playback = ({ roomId, language, onClose }) => {
+const Playback = ({ roomId, language, onClose, returnFocusTo }) => {
     // What the server last said, in which `recording` is null if there is
     // none. Undefined until it has said anything. Asking again does not take
     // away what is already on the screen: the recording is evidence, and a
@@ -115,13 +116,7 @@ const Playback = ({ roomId, language, onClose }) => {
     }, [roomId]);
     useEffect(load, [load]);
 
-    useEffect(() => {
-        const onKey = (event) => {
-            if (event.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [onClose]);
+    const modal = useModal(onClose, returnFocusTo);
 
     const recording = found?.recording;
     const tape = useMemo(() => {
@@ -294,7 +289,7 @@ const Playback = ({ roomId, language, onClose }) => {
     const cutShort = tape && tape.replay.fits < tape.events.length;
 
     return (
-        <div className="iv-dialogBackdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+        <div ref={modal} className="iv-dialogBackdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
             <div className="iv-dialog is-wide" role="dialog" aria-modal="true" aria-labelledby="playback-title">
                 <header className="iv-dialogHead">
                     <div>
@@ -394,7 +389,8 @@ const Playback = ({ roomId, language, onClose }) => {
                                 {recording.capped && 'Some of what browsers reported was left out, because there was too much of one kind. '}
                                 {cutShort && 'The recording could not be followed to its end, and the code shown stops where it could. '}
                                 A paste and time away are what each participant’s browser reported, and a browser that
-                                has been tampered with can stay quiet. {BULK_CHARS} characters or more arriving at once
+                                has been tampered with can stay quiet. Away means the page was hidden or was not the
+                                window in use, which a video call in another window also is. {BULK_CHARS} characters or more arriving at once
                                 are listed whatever the browser says; text sent in smaller pieces is not. A name is what
                                 somebody typed on the way in. Quiet stretches are skipped while playing.
                             </p>

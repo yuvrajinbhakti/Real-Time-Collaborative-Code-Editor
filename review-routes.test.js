@@ -17,8 +17,11 @@ const { MAX_REVIEWED_CODE } = require('./src/limits');
 let server;
 let base;
 const asked = [];
+/** When set, what the stand-in fails with instead of answering. */
+let failing = null;
 const reviewer = {
   analyzeCode: async (code, language, options) => {
+    if (failing) throw failing;
     asked.push({ code, language, options });
     return { summary: 'fine', issues: [] };
   },
@@ -87,6 +90,48 @@ test('what is not code, or is too much of it, is refused before it is sent anywh
     assert.equal((await review({ roomId, code }, { cookie })).status, 400, JSON.stringify(code)?.slice(0, 20));
   }
   assert.deepEqual(asked, []);
+});
+
+test('when there is no review, the interviewer is told which kind of failure it was', async (t) => {
+  // An app of its own, and so an allowance of its own: the tests above have used most of one.
+  const app = express();
+  app.use(express.json());
+  interviewRoutes.attach(app);
+  reviewRoutes.attach(app, reviewer);
+  const second = http.createServer(app);
+  await new Promise((resolve) => second.listen(0, resolve));
+  t.after(() => {
+    failing = null;
+    second.close();
+  });
+  const at = `http://localhost:${second.address().port}`;
+  const made = await fetch(`${at}/api/interviews`, { method: 'POST' });
+  const { roomId } = await made.json();
+  const cookie = made.headers.get('set-cookie').split(';')[0];
+
+  const coded = (code) => Object.assign(new Error('details that stay in the log'), { code });
+  for (const [failure, status, says] of [
+    [coded('rate-limited'), 429, /Too many/],
+    [coded('disabled'), 503, /not set up/],
+    [coded('provider-busy'), 503, /allowance is used up/],
+    [coded('provider-down'), 503, /trouble/],
+    [coded('provider'), 502, /refused/],
+    [coded('unreadable'), 502, /could not be read/],
+    [Object.assign(new Error('aborted'), { name: 'TimeoutError' }), 504, /took too long/],
+    [new Error('anything else'), 500, /could not be made/],
+  ]) {
+    failing = failure;
+    const response = await fetch(`${at}/api/ai-review/create`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ roomId, code: 'x' }),
+    });
+    const body = await response.json();
+    assert.equal(response.status, status, failure.code ?? failure.name);
+    assert.match(body.message, says);
+    assert.ok(!body.message.includes('details'), 'what the service said was passed on');
+    assert.equal(body.success, false);
+  }
 });
 
 test('the routes that answered anybody are gone, and the status says only which model answers', async () => {

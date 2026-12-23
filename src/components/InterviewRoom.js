@@ -10,6 +10,7 @@ import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
 import Client from './Client';
 import Editor from './Editor';
+import ErrorBoundary from './ErrorBoundary';
 import NotesPanel, { NOTES_PANEL_ID } from './NotesPanel';
 import OutputPanel from './OutputPanel';
 import Playback from './Playback';
@@ -61,6 +62,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const notesToggleRef = useRef(null);
     const [watching, setWatching] = useState(false);
     const playbackToggleRef = useRef(null);
+    const pickerToggleRef = useRef(null);
+    const reviewToggleRef = useRef(null);
     // The id of the connection this page is in the room on, once the server
     // has said it is. The editor waits for it before asking for the text.
     const [joinedAs, setJoinedAs] = useState(null);
@@ -91,6 +94,25 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         codeRef.current = code;
     }, []);
     const closePicker = useCallback(() => setPicking(false), []);
+    const currentCode = useCallback(() => codeRef.current, []);
+    const closeReview = useCallback(() => setShowReview(false), []);
+    // A review that cannot be drawn costs the review, not the room.
+    const reviewBroken = useCallback(
+        (retry) => (
+            <div className="iv-notice is-serious" role="alert">
+                <p>The review could not be shown.</p>
+                <div className="iv-noticeActions">
+                    <button className="iv-button" onClick={retry}>
+                        Try again
+                    </button>
+                    <button className="iv-button" onClick={closeReview}>
+                        Close
+                    </button>
+                </div>
+            </div>
+        ),
+        [closeReview]
+    );
     // One toast however many keys are held down.
     const tooLong = useCallback(() => {
         toast.error(`The code cannot be longer than ${limits.MAX_DOCUMENT.toLocaleString()} characters.`, { id: 'too-long' });
@@ -101,10 +123,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         setNotesShown(false);
         notesToggleRef.current?.focus();
     }, []);
-    const closePlayback = useCallback(() => {
-        setWatching(false);
-        playbackToggleRef.current?.focus();
-    }, []);
+    const closePlayback = useCallback(() => setWatching(false), []);
 
     useEffect(() => {
         let created = null;
@@ -383,7 +402,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     {/* The candidate is being assessed on this code. The review
                         is the interviewer's tool, not theirs. */}
                     {isHost && (
-                        <button className="iv-button" onClick={reviewCode}>
+                        <button ref={reviewToggleRef} className="iv-button" onClick={reviewCode}>
                             AI review
                         </button>
                     )}
@@ -431,7 +450,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         {/* Shown by role, enforced by the server: it asks the
                             cookie, whatever this page believes. */}
                         {isHost && (
-                            <button className="iv-button" onClick={() => setPicking(true)}>
+                            <button ref={pickerToggleRef} className="iv-button" onClick={() => setPicking(true)}>
                                 {question ? 'Change question' : 'Choose a question'}
                             </button>
                         )}
@@ -541,20 +560,24 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     isUntouched={untouched}
                     onChoose={chooseQuestion}
                     onClose={closePicker}
+                    returnFocusTo={pickerToggleRef}
                 />
             )}
 
             {/* Asked again by the server when it opens: the recording is the host's alone. */}
-            {isHost && watching && <Playback roomId={roomId} language={language} onClose={closePlayback} />}
+            {isHost && watching && <Playback roomId={roomId} language={language} onClose={closePlayback} returnFocusTo={playbackToggleRef} />}
 
             {showReview && (
                 <div className="aiResultsWrap">
-                    <SimpleAIReview
-                        roomId={roomId}
-                        currentCode={codeRef.current}
-                        language={language}
-                        onClose={() => setShowReview(false)}
-                    />
+                    <ErrorBoundary fallback={reviewBroken}>
+                        <SimpleAIReview
+                            roomId={roomId}
+                            getCode={currentCode}
+                            language={language}
+                            onClose={closeReview}
+                            returnFocusTo={reviewToggleRef}
+                        />
+                    </ErrorBoundary>
                 </div>
             )}
         </div>

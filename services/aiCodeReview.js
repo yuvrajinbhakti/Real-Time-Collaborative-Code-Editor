@@ -14,6 +14,33 @@ const OPENAI_MODEL = 'gpt-4o-mini';
  */
 const REVIEW_TIMEOUT_MS = 45 * 1000;
 
+/**
+ * An error that says what kind it is, for whoever has to tell a person:
+ * 'disabled', 'rate-limited', 'provider-busy', 'provider-down', 'provider' or
+ * 'unreadable'.
+ */
+const failure = (message, code) => Object.assign(new Error(message), { code });
+
+/**
+ * A provider's refusal. Out of allowance and trouble at the provider's end
+ * are told apart from the rest, because waiting fixes those and does not fix
+ * a wrong key or a model that is no longer served.
+ */
+const refused = (provider, response, body) => {
+  let code = 'provider';
+  if (response.status === 429) code = 'provider-busy';
+  else if (response.status >= 500) code = 'provider-down';
+  return failure(`${provider} API error: ${body?.error?.message || response.statusText}`, code);
+};
+
+// What a model says a review is, is not what it sends every time. Each part
+// is checked for being what the page will treat it as: text put where a list
+// is expected, or an object where text is, took the whole page down.
+const isText = (value) => typeof value === 'string';
+const text = (value, otherwise) => (isText(value) && value.trim() ? value : otherwise);
+const number = (value, otherwise) => (Number.isFinite(value) ? value : otherwise);
+const list = (value) => (Array.isArray(value) ? value : []);
+
 class AICodeReviewService {
   constructor() {
     this.openaiApiKey = process.env.OPENAI_API_KEY;
@@ -25,6 +52,10 @@ class AICodeReviewService {
     this.reviewCache = new Map();
     this.maxCacheSize = 1000;
     this.rateLimitTracker = new Map();
+    // cache key -> a review being made. Asked for again before it is back,
+    // it is the same review: the panel closed and opened again used to be
+    // a second call to the provider for the same code.
+    this.underWay = new Map();
   }
 
   // Initialize the AI service
@@ -58,47 +89,39 @@ class AICodeReviewService {
   // Analyze code with AI
   async analyzeCode(code, language = 'javascript', options = {}) {
     if (!this.isEnabled) {
-      throw new Error('AI Code Review service is not enabled');
+      throw failure('AI Code Review service is not enabled', 'disabled');
     }
 
-    const startTime = Date.now();
-    
+    // What has been answered, or is being, costs nothing, and so comes out
+    // of nobody's allowance.
+    const cacheKey = this.generateCacheKey(code, language, options);
+    if (this.reviewCache.has(cacheKey)) return this.reviewCache.get(cacheKey);
+    if (this.underWay.has(cacheKey)) return this.underWay.get(cacheKey);
+
+    // Nothing is waited for between looking and setting: two askers a moment
+    // apart would otherwise both find nothing under way, and both be paid for.
+    this.checkRateLimit(options.userId);
+    const making = this.review(code, language, options)
+      .then((analysis) => {
+        this.cacheResult(cacheKey, analysis);
+        return analysis;
+      })
+      .finally(() => this.underWay.delete(cacheKey));
+    this.underWay.set(cacheKey, making);
+    return making;
+  }
+
+  /** Ask the provider, and resolve with its reply as a review. */
+  async review(code, language, options) {
     try {
-      // Check rate limits
-      await this.checkRateLimit(options.userId);
-
-      // Generate cache key
-      const cacheKey = this.generateCacheKey(code, language, options);
-      
-      // Check cache first
-      if (this.reviewCache.has(cacheKey)) {
-        console.log('AI code review cache hit');
-        return this.reviewCache.get(cacheKey);
-      }
-
-      // Prepare the AI prompt
       const prompt = this.buildAnalysisPrompt(code, language, options);
-      
-      // Call appropriate AI provider
-      let aiResponse;
-      if (this.aiProvider === 'gemini') {
-        aiResponse = await this.callGeminiAPI(prompt);
-      } else {
-        aiResponse = await this.callOpenAI(prompt);
-      }
-      
-      // Parse and structure the response
+      const aiResponse = this.aiProvider === 'gemini' ? await this.callGeminiAPI(prompt) : await this.callOpenAI(prompt);
       const analysis = this.parseAIResponse(aiResponse, code, language);
-      
-      // Cache the result
-      this.cacheResult(cacheKey, analysis);
-      
       console.log('AI Code Analysis completed', {
         language,
         codeLength: code.length,
         issuesFound: analysis.issues.length
       });
-
       return analysis;
     } catch (error) {
       console.error('AI code analysis failed', error.message);
@@ -185,12 +208,13 @@ Focus on providing actionable feedback that helps improve code quality.
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(`OpenAI API error: ${error.error?.message || response.statusText}`);
+      throw refused('OpenAI', response, await response.json().catch(() => null));
     }
 
     const data = await response.json();
-    return data.choices[0].message.content;
+    const content = data.choices?.[0]?.message?.content;
+    if (!isText(content)) throw failure('OpenAI answered without a review', 'unreadable');
+    return content;
   }
 
   // Call Google Gemini API (FREE)
@@ -222,15 +246,15 @@ Focus on providing actionable feedback that helps improve code quality.
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(`Gemini API error: ${error.error?.message || response.statusText}`);
+      throw refused('Gemini', response, await response.json().catch(() => null));
     }
 
     const data = await response.json();
     const parts = data.candidates?.[0]?.content?.parts;
 
     if (!Array.isArray(parts)) {
-      throw new Error('Invalid response from Gemini API');
+      // Nothing to read: stopped by its safety filter, or out of room to answer in.
+      throw failure('Gemini answered without a review', 'unreadable');
     }
 
     return parts
@@ -239,86 +263,62 @@ Focus on providing actionable feedback that helps improve code quality.
       .join('');
   }
 
-  // Parse AI response
+  /**
+   * The model's reply as a review, or an error when it is not one.
+   *
+   * A reply that could not be read used to come back as a review all the
+   * same: "Score: 50/100", one thing done well and no issues, none of it
+   * from the model. An interviewer had no way to tell that from a review.
+   */
   parseAIResponse(aiResponse, originalCode, language) {
-    try {
-      // Clean up the response - remove markdown code blocks if present
-      let cleanedResponse = aiResponse;
-
-      // Remove markdown code blocks (```json ... ```)
-      cleanedResponse = cleanedResponse.replace(/```json\s*/g, '');
-      cleanedResponse = cleanedResponse.replace(/```\s*/g, '');
-
-      // Try to find JSON content between curly braces
-      const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        cleanedResponse = jsonMatch[0];
+    // Both providers are asked for JSON and nothing else. When one wraps it
+    // in a code fence anyway, or says a word first, what is between the
+    // outermost braces is tried instead.
+    let analysis = null;
+    for (const attempt of [() => String(aiResponse), () => String(aiResponse).match(/\{[\s\S]*\}/)?.[0] ?? '']) {
+      try {
+        analysis = JSON.parse(attempt());
+        break;
+      } catch {
+        // Told below, with what there was of it.
       }
+    }
+    if (analysis === null || typeof analysis !== 'object' || Array.isArray(analysis)) {
+      console.error('AI review reply was not a review:', String(aiResponse).slice(0, 200));
+      throw failure('The review could not be read', 'unreadable');
+    }
 
-      console.log('Attempting to parse AI response:', cleanedResponse.substring(0, 200) + '...');
-
-      const analysis = JSON.parse(cleanedResponse);
-      
-      // Validate and sanitize the response
-      const sanitizedAnalysis = {
-        overall_score: Math.max(0, Math.min(100, analysis.overall_score || 0)),
-        summary: analysis.summary || 'No summary provided',
-        issues: (analysis.issues || []).map(issue => ({
+    const complexity = analysis.complexity_analysis ?? {};
+    return {
+      overall_score: Math.max(0, Math.min(100, number(analysis.overall_score, 0))),
+      summary: text(analysis.summary, 'No summary provided'),
+      issues: list(analysis.issues)
+        .filter((issue) => issue !== null && typeof issue === 'object')
+        .map((issue) => ({
           id: this.generateIssueId(),
-          type: issue.type || 'general',
-          severity: issue.severity || 'medium',
-          line: Math.max(1, issue.line || 1),
-          column: Math.max(0, issue.column || 0),
-          message: issue.message || 'No message provided',
-          suggestion: issue.suggestion || 'No suggestion provided',
-          code_snippet: issue.code_snippet || '',
+          type: text(issue.type, 'general'),
+          severity: text(issue.severity, 'medium'),
+          line: Math.max(1, number(issue.line, 1)),
+          column: Math.max(0, number(issue.column, 0)),
+          message: text(issue.message, 'No message provided'),
+          suggestion: text(issue.suggestion, 'No suggestion provided'),
+          code_snippet: text(issue.code_snippet, ''),
           timestamp: new Date().toISOString()
         })),
-        positive_aspects: analysis.positive_aspects || [],
-        recommendations: analysis.recommendations || [],
-        complexity_analysis: {
-          cyclomatic_complexity: analysis.complexity_analysis?.cyclomatic_complexity || 'unknown',
-          maintainability_index: analysis.complexity_analysis?.maintainability_index || 0,
-          technical_debt: analysis.complexity_analysis?.technical_debt || 'unknown'
-        },
-        metadata: {
-          language,
-          analyzed_at: new Date().toISOString(),
-          code_length: originalCode.length,
-          line_count: originalCode.split('\n').length
-        }
-      };
-
-      console.log('✅ Successfully parsed AI response. Issues found:', sanitizedAnalysis.issues.length);
-      return sanitizedAnalysis;
-
-    } catch (error) {
-      console.error('❌ Failed to parse AI response:', error.message);
-      console.error('Raw AI response:', aiResponse);
-      
-      // Only fall back to hardcoded response as last resort
-      // This indicates the AI provider is not returning valid JSON
-      return {
-        overall_score: 50,
-        summary: 'Analysis completed with limited results due to parsing error',
-        issues: [],
-        positive_aspects: ['Code successfully analyzed'],
-        recommendations: ['Consider manual code review - AI response parsing failed'],
-        complexity_analysis: {
-          cyclomatic_complexity: 'unknown',
-          maintainability_index: 50,
-          technical_debt: 'unknown'
-        },
-        metadata: {
-          language,
-          analyzed_at: new Date().toISOString(),
-          code_length: originalCode.length,
-          line_count: originalCode.split('\n').length,
-          parsing_error: true,
-          ai_response_preview: aiResponse.substring(0, 200)
-        }
-      };
-    }
+      positive_aspects: list(analysis.positive_aspects).filter(isText),
+      recommendations: list(analysis.recommendations).filter(isText),
+      complexity_analysis: {
+        cyclomatic_complexity: text(complexity.cyclomatic_complexity, number(complexity.cyclomatic_complexity, 'unknown')),
+        maintainability_index: number(complexity.maintainability_index, 0),
+        technical_debt: text(complexity.technical_debt, 'unknown')
+      },
+      metadata: {
+        language,
+        analyzed_at: new Date().toISOString(),
+        code_length: originalCode.length,
+        line_count: originalCode.split('\n').length
+      }
+    };
   }
 
   // Generate unique issue ID
@@ -344,7 +344,7 @@ Focus on providing actionable feedback that helps improve code quality.
   }
 
   // Rate limiting
-  async checkRateLimit(userId) {
+  checkRateLimit(userId) {
     const now = Date.now();
     const windowMs = 60 * 1000; // 1 minute window
     
@@ -360,7 +360,7 @@ Focus on providing actionable feedback that helps improve code quality.
     
     if (recentRequests.length >= maxRequests) {
       const provider = this.aiProvider === 'gemini' ? 'Gemini (FREE)' : 'OpenAI';
-      throw new Error(`Rate limit exceeded for ${provider}. Please wait before requesting another review.`);
+      throw failure(`Rate limit exceeded for ${provider}. Please wait before requesting another review.`, 'rate-limited');
     }
     
     recentRequests.push(now);

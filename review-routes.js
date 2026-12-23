@@ -28,18 +28,35 @@ const ANALYSIS_TYPES = ['bugs', 'security', 'performance', 'style', 'maintainabi
 // Each review is a call to somebody else's model, on this deployment's key.
 // The service has a limit of its own, per interview; this one is per address,
 // so that one address with many interviews is held to it as well.
-const asking = rateLimit({
-  windowMs: 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: 'Too many reviews asked for. Try again shortly.' },
-});
+const asking = () =>
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many reviews asked for. Try again shortly.' },
+  });
 
 const refuse = (res, status, message) => res.status(status).json({ success: false, message });
 
+/**
+ * What the interviewer is told when there is no review, by the kind of failure
+ * the service says it was. Each used to be "Failed to create AI review",
+ * whether trying again would help or nothing would until the key was fixed.
+ */
+const WHY_NOT = {
+  'rate-limited': [429, 'Too many reviews asked for. Try again shortly.'],
+  disabled: [503, 'AI review is not set up on this server.'],
+  'provider-busy': [503, 'The AI provider is not taking more requests for now: its allowance is used up. Try again later.'],
+  'provider-down': [503, 'The AI provider is having trouble. Try again shortly.'],
+  provider: [502, 'The AI provider refused the request. The server’s log says why.'],
+  unreadable: [502, 'The review came back in a form that could not be read. Try again.'],
+  slow: [504, 'The review took too long. Try again.'],
+  unknown: [500, 'The review could not be made.'],
+};
+
 function attach(app, reviewer) {
-  app.post('/api/ai-review/create', asking, async (req, res) => {
+  app.post('/api/ai-review/create', asking(), async (req, res) => {
     try {
       const { roomId, code, language, analysisTypes } = req.body ?? {};
 
@@ -75,13 +92,9 @@ function attach(app, reviewer) {
       res.json({ success: true, data: { analysis } });
     } catch (error) {
       console.error('[review] failed:', error.message);
-      if (error.message.includes('Rate limit exceeded')) {
-        refuse(res, 429, 'Too many reviews asked for. Try again shortly.');
-      } else if (error.message.includes('not enabled')) {
-        refuse(res, 503, 'AI Code Review service is currently unavailable');
-      } else {
-        refuse(res, 500, 'Failed to create AI review');
-      }
+      const kind = error.name === 'TimeoutError' ? 'slow' : error.code;
+      const [status, message] = WHY_NOT[Object.hasOwn(WHY_NOT, kind) ? kind : 'unknown'];
+      refuse(res, status, message);
     }
   });
 

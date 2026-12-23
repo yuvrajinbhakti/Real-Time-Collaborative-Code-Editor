@@ -1,63 +1,75 @@
-import React, { useState, useEffect } from 'react';
-import toast from 'react-hot-toast';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose }) => {
+/**
+ * The interviewer's AI review of the code, asked for when this opens and
+ * again from the button.
+ *
+ * `getCode` is asked each time. This used to be handed the code as it was when
+ * the room last drew itself, which is not when the button was pressed: asking
+ * again reviewed the same old text however much had been typed since.
+ *
+ * It is a panel and not a dialog: the room beside it stays in use. But on a
+ * narrow screen it lies over the room, so the keyboard is brought into it
+ * when it opens, Escape closes it from inside, and the keyboard goes back to
+ * `returnFocusTo`, the button that opened it.
+ */
+const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, returnFocusTo }) => {
+    const closeRef = useRef(null);
+    useEffect(() => {
+        const back = returnFocusTo?.current;
+        closeRef.current?.focus();
+        return () => {
+            // Only if the keyboard was in here, which by now has left it
+            // nowhere. Somebody typing in the editor keeps their place.
+            if (back?.isConnected && document.activeElement === document.body) back.focus();
+        };
+    }, [returnFocusTo]);
+
     const [review, setReview] = useState(null);
     const [loading, setLoading] = useState(false);
+    // Why there is no review, when one was asked for and did not come.
+    const [problem, setProblem] = useState(null);
 
-    // Auto-trigger review when component mounts - your better UX!
-    //
-    // Mount-only on purpose, and the empty dependency array is the honest way to
-    // say so. Adding `currentCode` — which is what the lint rule asks for —
-    // would fire a fresh AI review on every keystroke in the editor.
-    useEffect(() => {
-        if (currentCode && currentCode.trim().length > 0) {
-            reviewCode();
-        }
-        // The rule reports on the dependency array, so the exemption belongs here
-        // rather than above the hook.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    // Simple: Direct API call → Show results
-    const reviewCode = async () => {
-        if (!currentCode || currentCode.trim().length === 0) {
-            toast.error('No code to review');
+    const reviewCode = useCallback(async () => {
+        const code = getCode();
+        if (!code.trim()) {
+            setReview(null);
+            setProblem('There is no code to review yet.');
             return;
         }
 
-      try {
-          setLoading(true);
-          setReview(null);
+        setLoading(true);
+        setProblem(null);
+        try {
+            const response = await fetch('/api/ai-review/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ roomId, code, language }),
+            });
+            // Not JSON when something in front of the server answered instead of it.
+            const data = await response.json().catch(() => null);
+            if (response.ok && data?.success && data.data?.analysis) {
+                setReview(data.data.analysis);
+            } else {
+                // The last review stays: it is still a review of what it reviewed.
+                setProblem(data?.message || 'The review could not be made.');
+            }
+        } catch (error) {
+            console.error('Review failed:', error);
+            setProblem('The server could not be reached.');
+        } finally {
+            setLoading(false);
+        }
+    }, [getCode, roomId, language]);
 
-        const response = await fetch('/api/ai-review/create', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                roomId,
-                code: currentCode,
-                language,
-                analysisTypes: ['bugs', 'security', 'performance', 'style', 'maintainability']
-            })
-        });
-
-          const data = await response.json();
-
-          if (data.success) {
-              setReview(data.data.analysis);
-              toast.success('Code reviewed successfully!');
-          } else {
-              toast.error(data.message || 'Review failed');
-          }
-      } catch (error) {
-          console.error('Review failed:', error);
-          toast.error('Failed to review code');
-      } finally {
-          setLoading(false);
-      }
-  };
+    // Once, when the panel opens. Not when the language changes under it:
+    // that would be a review nobody asked for, on somebody else's key.
+    const asked = useRef(false);
+    useEffect(() => {
+        if (asked.current) return;
+        asked.current = true;
+        reviewCode();
+    }, [reviewCode]);
 
     const getSeverityColor = (severity) => {
         switch (severity) {
@@ -69,8 +81,13 @@ const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose 
         }
     };
 
+    // Only from inside: Escape in the editor is the way out of the editor.
+    const closeOnEscape = (event) => {
+        if (event.key === 'Escape') onClose();
+    };
+
     return (
-        <div style={{
+        <div onKeyDown={closeOnEscape} style={{
             width: '100%',
             height: '100%',
             display: 'flex',
@@ -93,6 +110,7 @@ const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose 
                   <button
                       onClick={reviewCode}
                       disabled={loading}
+                      aria-label="Review the code again"
                       style={{
                 backgroundColor: loading ? '#555' : '#2ed573',
                 color: 'white',
@@ -106,7 +124,9 @@ const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose 
                       {loading ? '🔄' : '🔍'}
                   </button>
                   <button
+                      ref={closeRef}
                       onClick={onClose}
+                      aria-label="Close the review"
                       style={{
                           backgroundColor: '#666',
                           color: 'white',
@@ -122,8 +142,8 @@ const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose 
               </div>
           </div>
 
-          {/* Results */}
-          <div style={{ flex: 1, overflow: 'auto' }}>
+          {/* Results. Announced as they come: a review takes a while, and arrives with no other sign. */}
+          <div role="status" style={{ flex: 1, overflow: 'auto' }}>
               {loading && (
                   <div style={{
                       textAlign: 'center',
@@ -131,18 +151,18 @@ const SimpleAIReview = ({ roomId, currentCode, language = 'javascript', onClose 
                       color: '#888'
                   }}>
                       <div style={{ fontSize: '24px', marginBottom: '8px' }}>🔄</div>
-                      <div>Analyzing your code...</div>
+                      <div>Reviewing the code…</div>
                   </div>
               )}
 
-              {!loading && !review && (
-                  <div style={{
-                      textAlign: 'center',
-                      padding: '40px',
-                      color: '#888'
-                  }}>
-                      <div style={{ fontSize: '24px', marginBottom: '8px' }}>🤖</div>
-                      <div>Analysis will start automatically...</div>
+              {!loading && problem && (
+                  <div className="iv-notice is-serious" role="alert">
+                      <p>{problem}</p>
+                      <div className="iv-noticeActions">
+                          <button className="iv-button" onClick={reviewCode}>
+                              Try again
+                          </button>
+                      </div>
                   </div>
               )}
 
