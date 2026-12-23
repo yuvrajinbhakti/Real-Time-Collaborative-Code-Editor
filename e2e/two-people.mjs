@@ -13,6 +13,7 @@
 // `npx playwright install chromium-headless-shell` puts in its cache.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { connect as connectTo, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,9 @@ const SERVER = process.argv[2] ?? 'server.js';
 const SERVER_PORT = process.env.PORT ?? '5055';
 const BASE = `http://localhost:${SERVER_PORT}`;
 const PORT = 9334;
+// The same server, reached through a network this script can break.
+const SHAKY_PORT = Number(SERVER_PORT) + 1;
+const SHAKY = `http://localhost:${SHAKY_PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function findChrome() {
@@ -52,6 +56,57 @@ async function startServer() {
     }
     child.kill();
     throw new Error(`${SERVER} did not start on ${BASE}`);
+}
+
+/**
+ * A network between one browser and the server that can be made to fail.
+ *
+ * `swallow('everything')` leaves connections open and delivers nothing either
+ * way; `swallow('answers')` delivers what the browser sends and none of what
+ * the server says back. `cut` closes every connection and refuses new ones,
+ * and `mend` puts it all right.
+ */
+function shakyNetwork() {
+    const pairs = new Set();
+    let down = false;
+    let swallowing = null;
+    const listener = createServer((near) => {
+        if (down) {
+            near.destroy();
+            return;
+        }
+        const far = connectTo(Number(SERVER_PORT), 'localhost');
+        const pair = { near, far };
+        pairs.add(pair);
+        const close = () => {
+            near.destroy();
+            far.destroy();
+            pairs.delete(pair);
+        };
+        near.on('data', (chunk) => swallowing !== 'everything' && far.write(chunk));
+        far.on('data', (chunk) => swallowing === null && near.write(chunk));
+        for (const end of [near, far]) end.on('close', close).on('error', close);
+    });
+    listener.listen(SHAKY_PORT);
+    const cut = () => {
+        down = true;
+        for (const { near, far } of [...pairs]) {
+            near.destroy();
+            far.destroy();
+        }
+    };
+    return {
+        swallow: (what) => (swallowing = what),
+        cut,
+        mend: () => {
+            down = false;
+            swallowing = null;
+        },
+        close: () => {
+            cut();
+            listener.close();
+        },
+    };
 }
 
 const PROFILE = mkdtempSync(join(tmpdir(), 'two-people-'));
@@ -155,6 +210,9 @@ async function person(label) {
             const cm = document.querySelector('.CodeMirror').CodeMirror;
             cm.replaceRange(text, { line: 0, ch: 0 }, cm.posFromIndex(cm.getValue().length));
         };
+        window.__standing = () => document.querySelector('.iv-standing')?.textContent ?? '';
+        window.__readOnly = () => document.querySelector('.CodeMirror').CodeMirror.getOption('readOnly');
+        window.__count = (text) => __code().split(text).length - 1;
         window.__status = () => document.querySelector('.iv-outputStatus')?.textContent ?? '';
         window.__output = () => document.querySelector('.iv-outputBody')?.textContent ?? '';
         window.__frames = () => document.querySelectorAll('iframe').length;
@@ -577,9 +635,84 @@ try {
 
     check('nothing typed or pasted is in the server log', !serverLog.includes('PASTED-') && !serverLog.includes('UNDO-ME') && serverLog.length > 0);
 
+    // --- somebody whose network drops
+    {
+        const network = shakyNetwork();
+        const wren = await person('wren');
+        const connected = (timeout = 20000) => wren.until(`__standing() === 'Connected'`, 'wren connected', timeout).catch(() => false);
+        const typeAtStart = async (who, text) => {
+            await focusEditor(who);
+            await typeKeys(who, text);
+        };
+
+        await wren.goto(invite.replace(BASE, SHAKY));
+        await wren.until(`document.body.textContent.includes('Join the interview')`, 'the name prompt');
+        await wren.evaluate(`__fill('input[aria-label="Your name"]', 'Wren'); __button('Join').click()`);
+        await wren.until(`document.querySelector('.CodeMirror')`, 'wren in the room');
+        await wren.evaluate(`void 0`);
+        check('the page says when it is connected to the room', (await connected()) && (await settled()) && (await wren.evaluate('__readOnly()')) === false && (await host.evaluate('__standing()')) === 'Connected');
+
+        network.cut();
+        check('and says when it is not', await wren.until(`__standing().startsWith('Reconnecting')`, 'wren told', 30000).catch(() => false), await wren.evaluate('__standing()'));
+        const whileCut = await wren.evaluate('__code()');
+        await typeAtStart(wren, 'NOWHERE ');
+        check('typing is paused while there is no connection', (await wren.evaluate('__readOnly()')) === true && (await wren.evaluate('__code()')) === whileCut);
+        await typeAtStart(host, 'WHILE-AWAY ');
+        await sleep(300);
+
+        network.mend();
+        check('coming back, they are sent what they missed', (await connected()) && (await settled()) && (await wren.evaluate(`__count('WHILE-AWAY ')`)) === 1, JSON.stringify((await wren.evaluate('__code()')).slice(0, 40)));
+        await typeAtStart(wren, 'BACK ');
+        check('and what they type afterwards reaches everybody', (await settled()) && (await host.evaluate(`__count('BACK ')`)) === 1);
+
+        // Sent into a connection that looks open and delivers nothing.
+        network.swallow('everything');
+        await typeAtStart(wren, 'INTO-THE-VOID ');
+        await sleep(400);
+        const unseen = (await host.evaluate(`__count('INTO-THE-VOID ')`)) === 0;
+        network.cut();
+        await sleep(300);
+        network.mend();
+        check('what was typed as the connection dropped is sent when it comes back', unseen && (await connected()) && (await settled()) && (await host.evaluate(`__count('INTO-THE-VOID ')`)) === 1, `unseen before: ${unseen}; ${JSON.stringify((await host.evaluate('__code()')).slice(0, 50))}`);
+
+        // Reaches the room, and the room's answer never reaches the browser.
+        network.swallow('answers');
+        await typeAtStart(wren, 'ONLY-ONCE ');
+        const landed = await host.until(`__count('ONLY-ONCE ') === 1`, 'the edit on the host', 5000).catch(() => false);
+        network.cut();
+        await sleep(300);
+        network.mend();
+        check('an edit that arrived, with the answer lost, is not made a second time', landed && (await connected()) && (await settled()) && (await host.evaluate(`__count('ONLY-ONCE ')`)) === 1 && (await wren.evaluate(`__count('ONLY-ONCE ')`)) === 1, `landed: ${landed}; ${JSON.stringify((await wren.evaluate('__code()')).slice(0, 50))}`);
+
+        check('nothing was lost, so nobody is offered an old version', !(await wren.evaluate(`Boolean(document.querySelector('.iv-notice'))`)));
+        const wrens = await host.evaluate(`[...document.querySelectorAll('.iv-people > *')].filter((e) => e.textContent.includes('Wren')).length`);
+        check('after all that they are in the room once', wrens === 1, `${wrens} times`);
+
+        await wren.evaluate(`__button('Leave').click()`);
+        await host.until(`!document.querySelector('.iv-people').textContent.includes('Wren')`, 'wren gone', 4000).catch(() => false);
+        network.close();
+    }
+
     // --- guest leaves
     await guest.evaluate(`__button('Leave').click()`);
     check('host sees the guest leave', await host.until(`!document.querySelector('.iv-people').textContent.includes('Arjun')`, 'guest gone', 4000).catch(() => false));
+
+    // --- the server is restarted, and has nowhere to have kept the interview
+    {
+        const held = await host.evaluate('__code()');
+        const stopped = new Promise((resolve) => server.once('exit', resolve));
+        server.kill();
+        await stopped;
+        check('a page left open says the server has gone', await host.until(`__standing().startsWith('Reconnecting')`, 'host told', 30000).catch(() => false), await host.evaluate('__standing()'));
+        server = await startServer();
+
+        const told = await host.until(`document.querySelector('.iv-notice.is-serious')?.textContent.includes('no longer on the server')`, 'the notice', 30000).catch(() => false);
+        check('and, when it is back without the interview, says that instead of carrying on', told && (await host.evaluate('__standing()')) === 'Ended', await host.evaluate('__standing()'));
+        await focusEditor(host);
+        await typeKeys(host, 'TOO-LATE ');
+        check('the code it had is still there to copy, and cannot be typed into', (await host.evaluate('__code()')) === held && (await host.evaluate('__readOnly()')) === true && (await host.evaluate(`Boolean(__button('Copy the code'))`)));
+        check('the interviewer is still shown the interviewer’s buttons', await host.evaluate(`Boolean(__button('Notes')) && Boolean(__button('Playback'))`));
+    }
 } catch (error) {
     check('script ran to the end', false, error.message);
     for (const p of people) console.log(`--- ${p.label}:`, await p.evaluate(`location.href + ' | ' + document.body.innerText.slice(0, 400)`).catch((e) => e.message));
@@ -590,6 +723,11 @@ try {
     ws.close();
     chrome.kill();
     server.kill();
-    rmSync(PROFILE, { recursive: true, force: true });
+    // Chromium is still writing to it for a moment after it is told to stop.
+    try {
+        rmSync(PROFILE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+        // A temporary directory left behind is not a reason to fail the run.
+    }
     process.exit(failed ? 1 : 0);
 }

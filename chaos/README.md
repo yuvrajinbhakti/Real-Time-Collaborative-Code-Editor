@@ -115,17 +115,18 @@ comparable number.
 Past roughly 400ms of injected latency combined with a drop rate near 0.25, a
 run becomes unreliable in a way that is not yet understood: the main loop
 stalls, clients sit in `awaiting-with-buffer`, and the room comes back at
-revision 0 with the document gone. Part of it is understood — a room lives only
-while a socket is in it, `ot-rooms` deletes it on the last leave, and with no
-`REDIS_URL` set there is no store to read it back from, so a moment with nobody
-connected destroys the document. Participant 0 never drops in order to hold the
-room open, which removes that cause, and the failure still appears at extreme
+revision 0 with the document gone. Part of it was understood when this was
+written — a room lived only while a socket was in it, and with no `REDIS_URL`
+set there was no store to read it back from, so a moment with nobody connected
+destroyed the document. Participant 0 never drops in order to hold the room
+open, which removed that cause, and the failure still appeared at extreme
 settings. The numbers above are from settings that reproduce; harsher ones are
 measuring the harness as much as the server, and are not quoted.
 
-Worth fixing before trusting a harsher run: a grace period before a room is
-evicted. Running the server with `REDIS_URL` set also avoids it, at the cost of
-no longer testing the configuration most people deploy.
+Since then the server keeps an emptied room for ten minutes (`lingerMs` in
+`ot-rooms.js`), which is the grace period this section used to ask for. The
+extreme settings have not been run again since, so whether the remaining
+failure is still there is not known.
 
 ## Infrastructure chaos
 

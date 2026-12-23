@@ -30,7 +30,18 @@ import { Client } from 'ot-core/client';
 import { insert } from 'ot-core';
 
 const URL = process.env.URL ?? `http://localhost:${process.env.PORT ?? 5000}`;
-const ROOM = process.env.ROOM ?? `chaos-${Date.now()}`;
+
+/*
+ * A room is an interview somebody created, so this creates one. It used to
+ * make up a name and join it, which the server now refuses: see the JOIN
+ * handler in collab-socket.js.
+ */
+async function createRoom() {
+  const response = await fetch(`${URL}/api/interviews`, { method: 'POST' });
+  if (!response.ok) throw new Error(`could not create an interview to run in: ${response.status}`);
+  return (await response.json()).roomId;
+}
+const ROOM = process.env.ROOM ?? (await createRoom());
 const CLIENTS = Number(process.env.CLIENTS ?? 20);
 const DURATION_MS = Number(process.env.DURATION_MS ?? 20000);
 const EDIT_EVERY_MS = Number(process.env.EDIT_EVERY_MS ?? 120);
@@ -145,11 +156,17 @@ class Participant {
         if (!client) return;
 
         try {
-          client.id = socket.id;
           this.rewire(socket, client);
           // Rebases what it missed and re-sends what was in flight. The whole
           // point: the edits it was holding survive the disconnection.
+          //
+          // Under the id it had before, and the new one only afterwards. An
+          // edit of its own that landed, with the acknowledgement lost to the
+          // disconnection, is in `missed` under the old id; renamed first, the
+          // client took it for somebody else's, applied it again and sent it
+          // again, and the room ended up with it twice.
           client.reconnect(missed);
+          client.id = socket.id;
         } catch (error) {
           // A catch-up the client cannot apply — it is further out of step
           // than the operations explain. Ask for a snapshot, which always
@@ -314,17 +331,14 @@ while (Date.now() - started < DURATION_MS) {
     for (const p of participants) {
       // Participant 0 never drops.
       //
-      // A room exists only while at least one socket is in it: ot-rooms
-      // deletes it on the last leave, and dev-server configures no store, so
-      // flushSave has nowhere to write. A reconnect storm that happens to
-      // leave nobody connected for an instant therefore destroys the
-      // document, and the run that follows is measuring a room that restarted
-      // at revision 0 rather than anything about convergence.
-      //
-      // That is a real property of this server and worth its own fix — a
-      // grace period before eviction, or a store in the dev path. Pinning one
-      // client keeps it out of the measurement meanwhile, and matches how a
-      // shared document is actually used: somebody is usually still in it.
+      // It was pinned because a room used to exist only while a socket was in
+      // it: a reconnect storm that left nobody connected for an instant
+      // destroyed the document, and the rest of the run measured a room that
+      // had restarted at revision 0. The server now keeps an emptied room for
+      // ten minutes (`lingerMs` in ot-rooms.js), so that no longer happens.
+      // The pin stays so that a run is comparable with the ones recorded in
+      // the README, and because it is how a shared document is used: somebody
+      // is usually still in it.
       if (p.index === 0) continue;
 
       if (p.online && chance(DROP_RATE)) p.drop();

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef } from 'react';
 import Codemirror from 'codemirror';
 import 'codemirror/lib/codemirror.css';
 import 'codemirror/theme/dracula.css';
@@ -52,21 +52,37 @@ function colourFor(id) {
     return `hsl(${Math.abs(hash) % 360} 85% 62%)`;
 }
 
-const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun, onCodeChange, onRecent }) => {
-    const editorRef = useRef(null);
-    // The newest onRun, for a key binding that is installed once.
-    const onRunRef = useRef(onRun);
-    onRunRef.current = onRun;
-    const clientRef = useRef(null);
-    const presenceRef = useRef(null);
-    const markersRef = useRef([]);
+/** How long the server is given to answer a request for the room's text. */
+const ANSWER_PATIENCE_MS = 8000;
 
-    const handleCodeChange = useCallback(
-        (code) => {
-            onCodeChange(code);
-        },
-        [onCodeChange]
-    );
+/** How many times it is asked again, each wait twice the last, before giving up. */
+const MAX_ATTEMPTS = 5;
+const RETRY_BASE_MS = 500;
+const RETRY_CAP_MS = 15000;
+
+/**
+ * `joinedAs` is the id of the connection this page has joined the room on, or
+ * null while it has not. It is what says the server will answer for the room:
+ * asking before then is refused, and asking on `connect` only works if this
+ * component's listener happens to run after the one that joins.
+ *
+ * `onLink` is told how the editor stands with the room: 'connecting' while it
+ * is asking for the text, 'live' once edits flow both ways, 'offline' while
+ * there is no connection, and 'failed' when it has stopped asking.
+ *
+ * `onUnsent` is handed the text this editor held when the room's text had to
+ * be taken whole from the server and the two were not the same: something
+ * typed here did not get there.
+ */
+const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChange, onRecent, onLink, onUnsent }) => {
+    const editorRef = useRef(null);
+    const markersRef = useRef([]);
+    const linkRef = useRef(null);
+    // Whether edits flow both ways just now, for what is set up outside the effect that knows.
+    const liveRef = useRef(false);
+    // The newest of each, for code that is set up once.
+    const told = useRef({});
+    told.current = { onRun, onCodeChange, onRecent, onLink, onUnsent };
 
     // The editor itself, created once.
     useEffect(() => {
@@ -78,9 +94,12 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
                     autoCloseTags: true,
                     autoCloseBrackets: true,
                     lineNumbers: true,
+                    // Until the room's text has arrived there is nothing to
+                    // type into: whatever went in would be replaced by it.
+                    readOnly: true,
                     extraKeys: {
-                        'Ctrl-Enter': () => onRunRef.current?.(),
-                        'Cmd-Enter': () => onRunRef.current?.(),
+                        'Ctrl-Enter': () => told.current.onRun?.(),
+                        'Cmd-Enter': () => told.current.onRun?.(),
                     },
                 }
             );
@@ -94,7 +113,11 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             apiRef.current = {
                 replaceAll(text) {
                     const cm = editorRef.current;
-                    if (!cm) return;
+                    // Not while apart from the room. Being read-only stops a
+                    // person typing and does not stop this, and an edit made
+                    // now would be sent from a client the room has stopped
+                    // answering, or be replaced with the room's text.
+                    if (!cm || !liveRef.current) return;
                     // A line past the last one is clipped to the end of the document.
                     cm.replaceRange(text, { line: 0, ch: 0 }, { line: cm.lineCount(), ch: 0 });
                 },
@@ -123,25 +146,56 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
         });
     }, [language]);
 
-    // The collaborative half. Waits for the server's document rather than
-    // assuming the editor starts empty, because a joiner arrives mid-session.
+    /*
+     * The collaborative half.
+     *
+     * It asks the server for the room's text and builds on what comes back,
+     * and it does that again whenever the two may have come apart: after the
+     * connection was lost, and after the server refuses an edit. For years it
+     * did it once. A connection that dropped came back to a server that no
+     * longer knew this editor, every edit after that was refused, the refusal
+     * was written to the console, and two people went on typing into two
+     * different files with nothing on the page to say so.
+     *
+     * Coming back is tried the cheap way first: the server is asked for the
+     * edits since the revision this editor reached, and what was typed and
+     * not yet acknowledged is rebased over them and sent again. If it cannot
+     * answer that, it sends the room's text whole, and what this editor held
+     * is handed up to the page if it was not the same.
+     */
     useEffect(() => {
-        // The prop, not the ref: `initSocket` is awaited, so on the first render
-        // the ref is still null and an effect keyed on it would never run again.
-        const socket = socketProp ?? socketRef.current;
         const cm = editorRef.current;
         if (!socket || !cm) return undefined;
 
-        let detachEditor = null;
-        let detachPresence = null;
+        let client = null;
+        let presence = null;
         let history = null;
-        // INIT arrives asynchronously, so two things can go wrong and both did.
-        // A second INIT would re-run setValue while the binding was already
-        // attached, which reports replacing the document as an edit and wipes
-        // the room. And an INIT arriving after this effect was torn down would
-        // attach a binding that nothing ever detaches.
-        let started = false;
+        let detachers = [];
+        // What the server has been asked for and not yet answered. An answer
+        // nobody asked for is dropped: a second document set over a live
+        // binding used to be reported to the room as an edit, and wiped it.
+        let waiting = null;
+        // The client's idea of the text is no longer what the editor shows:
+        // an edit was refused, or one arrived that does not follow. Only the
+        // room's text whole will do, and something typed here may not be in it.
+        let diverged = false;
+        // The cheap way back was tried and not answered. Nothing is known to
+        // be wrong with what the editor holds; the text is asked for whole
+        // because the server can always give that.
+        let wholeNext = false;
+        let attempts = 0;
+        let timer = null;
+        let live = false;
         let cancelled = false;
+
+        const say = (state) => told.current.onLink?.(state);
+        const changed = () => told.current.onCodeChange?.(cm.getValue());
+
+        const hold = () => {
+            live = false;
+            liveRef.current = false;
+            cm.setOption('readOnly', true);
+        };
 
         const drawCursors = (peers) => {
             for (const marker of markersRef.current) marker.clear();
@@ -164,9 +218,15 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             }
         };
 
+        const showCursors = (cursors) => {
+            presence.clear();
+            for (const { socketId, selection, revision, username } of cursors ?? []) {
+                presence.see(socketId, selection, { revision, meta: { username } });
+            }
+        };
+
         const report = () => {
-            const client = clientRef.current;
-            if (!client) return;
+            if (!live) return;
             const text = cm.getValue();
             const selection = {
                 anchor: codePointsIn(text, cm.indexFromPos(cm.getCursor('anchor'))),
@@ -175,108 +235,240 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             socket.emit(ACTIONS.CURSOR, { roomId, selection, revision: client.revision });
         };
 
-        const onInit = ({ document: text, revision, cursors, recent }) => {
-            if (started || cancelled) return;
-            started = true;
-
-            // Replacing the whole document is correct exactly once — here, on
-            // arrival, before there is any local state to lose.
-            cm.setValue(text);
-
-            const client = new Client({
-                id: socket.id,
-                document: text,
-                revision,
-                send: (message) => socket.emit(ACTIONS.OPERATION, { roomId, message }),
-                onError: ({ reason }) => console.error('[ot]', reason),
-            });
-            clientRef.current = client;
-
-            const presence = new Presence({ onChange: drawCursors });
-            presenceRef.current = presence;
-            detachPresence = track(client, presence);
-
-            history = attachHistory(client);
-            // CodeMirror's own undo would undo *everyone's* edits, because from
-            // its point of view a remote operation is just another change to the
-            // document. The collaborative stack undoes only your own.
-            //
-            // It undoes them in the client, and sends that to the room, and
-            // hands back what it did. Putting that into the editor is this
-            // code's job: for a long time nothing did, so an undo took the
-            // text away for everybody else and left it on the screen of
-            // whoever pressed the key, and every edit after it went in at
-            // the wrong place.
-            const step = (which) => () => {
-                const op = history[which]();
-                if (op) applyOperation(cm, op);
-            };
-            const undo = step('undo');
-            const redo = step('redo');
-            // Every key CodeMirror gives to its own history, so none of them
-            // reaches it. The last three would undo a selection, and then go on
-            // to undo edits, other people's included.
-            const nothing = () => {};
-            cm.setOption('extraKeys', {
-                ...(cm.getOption('extraKeys') || {}),
-                'Ctrl-Z': undo,
-                'Cmd-Z': undo,
-                'Shift-Ctrl-Z': redo,
-                'Shift-Cmd-Z': redo,
-                'Ctrl-Y': redo,
-                'Cmd-Y': redo,
-                'Ctrl-U': nothing,
-                'Cmd-U': nothing,
-                'Shift-Ctrl-U': nothing,
-                'Shift-Cmd-U': nothing,
-                'Alt-U': nothing,
-            });
-
-            detachEditor = collaborate(cm, client);
-
-            for (const { socketId, selection, revision: at, username } of cursors ?? []) {
-                presence.see(socketId, selection, { revision: at, meta: { username } });
+        const ask = () => {
+            clearTimeout(timer);
+            if (cancelled || !socket.connected) return;
+            if (client && !diverged && !wholeNext) {
+                waiting = 'catch-up';
+                socket.emit(ACTIONS.RESYNC, { roomId, revision: client.revision });
+            } else {
+                waiting = 'snapshot';
+                socket.emit(ACTIONS.SYNC, { roomId });
             }
+            timer = setTimeout(askAgain, ANSWER_PATIENCE_MS);
+        };
 
-            handleCodeChange(text);
-            // Only present when the server has a store behind it.
-            if (recent?.length) onRecent?.(recent);
+        // No answer, or a refusal. Whatever was asked for, the next thing
+        // asked for is the text whole.
+        const askAgain = () => {
+            clearTimeout(timer);
+            if (cancelled || waiting === null) return;
+            wholeNext = true;
+            attempts += 1;
+            if (attempts > MAX_ATTEMPTS) {
+                waiting = null;
+                say('failed');
+                return;
+            }
+            timer = setTimeout(ask, Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_CAP_MS));
+        };
 
-            // Report where we are straight away. Reporting only on movement
-            // meant somebody who joined and sat still was invisible to everyone
-            // else until they happened to click — and, because the server hands
-            // a joiner the cursors it has stored, invisible to every later
-            // joiner too. One emit closes both.
+        // The editor and the room have come apart while connected: the server
+        // refused an edit, or sent one that does not follow from the last.
+        const recover = () => {
+            if (cancelled || waiting !== null) return;
+            diverged = true;
+            hold();
+            say('connecting');
+            ask();
+        };
+
+        const settled = () => {
+            clearTimeout(timer);
+            waiting = null;
+            diverged = false;
+            wholeNext = false;
+            attempts = 0;
+            live = true;
+            liveRef.current = true;
+            cm.setOption('readOnly', false);
+            say('live');
+            // Where we are, straight away. Reporting only on movement meant
+            // somebody who joined and sat still was invisible to everyone
+            // else until they happened to click, and, because the server
+            // hands a joiner the cursors it has stored, to every later
+            // joiner too.
             report();
         };
 
-        const onOperation = (message) => {
-            clientRef.current?.receive(message);
-            handleCodeChange(clientRef.current.document);
+        const unbuild = () => {
+            for (const detach of detachers) detach();
+            detachers = [];
+            for (const marker of markersRef.current) marker.clear();
+            markersRef.current = [];
+            client = null;
+            presence = null;
+            history = null;
         };
 
-        const onAck = (message) => clientRef.current?.receive(message);
+        const build = ({ document: text, revision, cursors, recent }) => {
+            const returning = client !== null;
+            const at = returning ? cm.getCursor() : null;
+            const scrolled = returning ? cm.getScrollInfo() : null;
+            unbuild();
+
+            // Replacing the whole document is correct here and nowhere else:
+            // nothing is bound to the editor at this moment, so nobody is told
+            // that the room's text was deleted and typed again.
+            cm.setValue(text);
+            if (returning) {
+                cm.setCursor(at);
+                cm.scrollTo(scrolled.left, scrolled.top);
+            }
+
+            client = new Client({
+                id: socket.id,
+                document: text,
+                revision,
+                // Not while there is no connection. Socket.IO would keep it and
+                // send it first thing on the next one, before this page has
+                // joined the room again, where it is refused. The client holds
+                // on to what was not acknowledged and sends it itself.
+                send: (message) => {
+                    if (socket.connected) socket.emit(ACTIONS.OPERATION, { roomId, message });
+                },
+                onError: ({ reason }) => {
+                    console.error('[ot]', reason);
+                    recover();
+                },
+            });
+
+            presence = new Presence({ onChange: drawCursors });
+            detachers.push(track(client, presence));
+            history = attachHistory(client);
+            detachers.push(() => history.detach());
+            detachers.push(collaborate(cm, client));
+
+            showCursors(cursors);
+            // Only present when the server has a store behind it.
+            if (recent?.length) told.current.onRecent?.(recent);
+        };
+
+        const onInit = (snapshot) => {
+            if (cancelled || waiting === null) return;
+            if (typeof snapshot?.document !== 'string' || !Number.isSafeInteger(snapshot.revision)) return;
+
+            if (client) {
+                // What this editor held is about to be replaced. If any of it
+                // may not have reached the room, it is not thrown away: the
+                // page is handed it, for whoever typed it to keep. Only then.
+                // Text that differs because other people went on typing is
+                // not a version to offer anybody, and putting it back would
+                // undo their work.
+                const mine = cm.getValue();
+                const notAllSent = diverged || client.unconfirmed.length > 0 || snapshot.revision < client.revision;
+                if (notAllSent && mine !== snapshot.document) told.current.onUnsent?.(mine);
+            }
+            build(snapshot);
+            settled();
+        };
+
+        const onMissed = ({ missed, cursors }) => {
+            if (cancelled || waiting !== 'catch-up' || !client) return;
+            try {
+                if (!Array.isArray(missed)) throw new TypeError('not a list of edits');
+                // Still under the id it sent them with. An edit of its own
+                // that reached the room, and whose acknowledgement was lost
+                // with the connection, comes back in this list under that id:
+                // known for its own, it is settled. Under the new id it would
+                // be taken for somebody else's and applied a second time.
+                client.reconnect(missed);
+            } catch (error) {
+                console.error('[ot] could not catch up:', error.message);
+                diverged = true;
+                ask();
+                return;
+            }
+            client.id = socket.id;
+            showCursors(cursors);
+            settled();
+        };
+
+        // While the text is being asked for, what arrives is not applied: it
+        // was sent before the answer was worked out, so the answer has it.
+        const onServerMessage = (message) => {
+            if (live) client.receive(message);
+        };
 
         const onCursor = ({ socketId, selection, revision, username }) => {
-            presenceRef.current?.see(socketId, selection, {
-                revision,
-                meta: { username },
-            });
+            presence?.see(socketId, selection, { revision, meta: { username } });
         };
 
-        const onDisconnected = ({ socketId }) => presenceRef.current?.forget(socketId);
+        const onDisconnected = ({ socketId }) => presence?.forget(socketId);
 
-        const onOtError = ({ reason }) => console.error('[ot] rejected:', reason);
+        const onOtError = ({ reason }) => {
+            console.error('[ot] refused:', reason);
+            if (waiting !== null) askAgain();
+            else recover();
+        };
+
+        const offline = () => {
+            clearTimeout(timer);
+            waiting = null;
+            // Told, so that it keeps what it is holding instead of sending it
+            // into a connection that is not there.
+            client?.disconnect();
+            hold();
+            say('offline');
+        };
+
+        linkRef.current = {
+            joined() {
+                // Dropped again already: `offline` has said so, and the next
+                // time this page joins will be the time to ask.
+                if (!socket.connected) return;
+                attempts = 0;
+                hold();
+                say('connecting');
+                ask();
+            },
+        };
+
+        /*
+         * CodeMirror's own undo would undo *everyone's* edits, because from
+         * its point of view a remote operation is just another change to the
+         * document. The collaborative stack undoes only your own.
+         *
+         * It undoes them in the client, and sends that to the room, and hands
+         * back what it did. Putting that into the editor is this code's job:
+         * for a long time nothing did, so an undo took the text away for
+         * everybody else and left it on the screen of whoever pressed the
+         * key, and every edit after it went in at the wrong place.
+         */
+        const step = (which) => () => {
+            if (!live) return;
+            const op = history[which]();
+            if (op) applyOperation(cm, op);
+        };
+        const undo = step('undo');
+        const redo = step('redo');
+        // Every key CodeMirror gives to its own history, so none of them
+        // reaches it. The last three would undo a selection, and then go on
+        // to undo edits, other people's included.
+        const nothing = () => {};
+        cm.setOption('extraKeys', {
+            ...(cm.getOption('extraKeys') || {}),
+            'Ctrl-Z': undo,
+            'Cmd-Z': undo,
+            'Shift-Ctrl-Z': redo,
+            'Shift-Cmd-Z': redo,
+            'Ctrl-Y': redo,
+            'Cmd-Y': redo,
+            'Ctrl-U': nothing,
+            'Cmd-U': nothing,
+            'Shift-Ctrl-U': nothing,
+            'Shift-Cmd-U': nothing,
+            'Alt-U': nothing,
+        });
 
         socket.on(ACTIONS.INIT, onInit);
-        // Ask, rather than waiting for the JOIN broadcast — that broadcast can
-        // be sent before this component has mounted its listener.
-        socket.emit(ACTIONS.SYNC, { roomId });
-        socket.on(ACTIONS.OPERATION, onOperation);
-        socket.on(ACTIONS.ACK, onAck);
+        socket.on(ACTIONS.MISSED, onMissed);
+        socket.on(ACTIONS.OPERATION, onServerMessage);
+        socket.on(ACTIONS.ACK, onServerMessage);
         socket.on(ACTIONS.CURSOR, onCursor);
         socket.on(ACTIONS.DISCONNECTED, onDisconnected);
         socket.on(ACTIONS.OT_ERROR, onOtError);
+        socket.on('disconnect', offline);
 
         // Our own cursor, on every movement. Throttled by the browser's own
         // event rate rather than a timer: `cursorActivity` fires once per
@@ -298,10 +490,10 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
             pasteTimer = null;
         };
 
-        // Also report the local document upward whenever it changes, so the
-        // download and AI-review features keep seeing current text.
+        // Report the document upward whenever it changes, whoever changed it,
+        // so the download and AI-review features keep seeing current text.
         const onLocalChange = (instance, changes) => {
-            handleCodeChange(cm.getValue());
+            changed();
             for (const change of changes) {
                 if (change.origin === 'paste') pasted += change.text.join('\n').length;
             }
@@ -311,12 +503,16 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
 
         return () => {
             cancelled = true;
+            linkRef.current = null;
+            clearTimeout(timer);
             socket.off(ACTIONS.INIT, onInit);
-            socket.off(ACTIONS.OPERATION, onOperation);
-            socket.off(ACTIONS.ACK, onAck);
+            socket.off(ACTIONS.MISSED, onMissed);
+            socket.off(ACTIONS.OPERATION, onServerMessage);
+            socket.off(ACTIONS.ACK, onServerMessage);
             socket.off(ACTIONS.CURSOR, onCursor);
             socket.off(ACTIONS.DISCONNECTED, onDisconnected);
             socket.off(ACTIONS.OT_ERROR, onOtError);
+            socket.off('disconnect', offline);
             cm.off('cursorActivity', report);
             cm.off('changes', onLocalChange);
             // Said now rather than dropped: the paste happened.
@@ -324,15 +520,16 @@ const Editor = ({ socket: socketProp, socketRef, roomId, language, apiRef, onRun
                 clearTimeout(pasteTimer);
                 reportPaste();
             }
-            detachEditor?.();
-            detachPresence?.();
-            history?.detach();
-            for (const marker of markersRef.current) marker.clear();
-            markersRef.current = [];
-            clientRef.current = null;
-            presenceRef.current = null;
+            unbuild();
+            hold();
         };
-    }, [socketProp, socketRef, roomId, handleCodeChange, onRecent]);
+    }, [socket, roomId]);
+
+    // After the effect above, so there is something to tell. Each time this
+    // page joins the room, on whichever connection, is a time to ask for it.
+    useEffect(() => {
+        if (joinedAs) linkRef.current?.joined();
+    }, [joinedAs, socket, roomId]);
 
     return <textarea id="realtimeEditor"></textarea>;
 };

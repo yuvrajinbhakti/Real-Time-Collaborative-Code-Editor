@@ -18,7 +18,12 @@ import { Client } from 'ot-core/client';
 import { insert } from 'ot-core';
 
 const URL = process.env.URL ?? `http://localhost:${process.env.PORT ?? 5000}`;
-const ROOM = 'e2e-' + process.argv[2];
+
+// A room is an interview somebody created, so one is created: a made-up name
+// is refused. See the JOIN handler in collab-socket.js.
+const created = await fetch(`${URL}/api/interviews`, { method: 'POST' });
+if (!created.ok) throw new Error(`could not create an interview to run in: ${created.status}`);
+const ROOM = (await created.json()).roomId;
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import ACTIONS from '../Actions';
 import { interviewAddress } from '../api';
 import { reportAttention } from '../attention';
@@ -25,9 +25,22 @@ const HOST_KEEPALIVE_MS = 10 * 60 * 1000;
 /** If somebody else's run never reports back, stop saying they are running. */
 const REMOTE_RUN_PATIENCE_MS = 70 * 1000;
 
+/** How long the server is given to answer a request to join, how long before asking again, and how often. */
+const JOIN_PATIENCE_MS = 10 * 1000;
+const JOIN_RETRY_MS = 3 * 1000;
+const JOIN_TRIES = 5;
+
+/** How the editor stands with the room, in words. See Editor's `onLink`. */
+const LINK_WORDS = {
+    connecting: 'Connecting…',
+    live: 'Connected',
+    offline: 'Reconnecting. Typing is paused.',
+    failed: 'Not connected',
+    gone: 'Ended',
+};
+
 const InterviewRoom = ({ roomId, name, interview }) => {
     const navigate = useNavigate();
-    const socketRef = useRef(null);
     const codeRef = useRef('');
     const editorApiRef = useRef(null);
     // A ref cannot wake a component up. `initSocket` is awaited, so the editor
@@ -47,6 +60,17 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const notesToggleRef = useRef(null);
     const [watching, setWatching] = useState(false);
     const playbackToggleRef = useRef(null);
+    // The id of the connection this page is in the room on, once the server
+    // has said it is. The editor waits for it before asking for the text.
+    const [joinedAs, setJoinedAs] = useState(null);
+    const [link, setLink] = useState('connecting');
+    // The server no longer has this interview: it was restarted without
+    // anywhere to keep one, or the interview ran out.
+    const [gone, setGone] = useState(false);
+    // The server would not, or could not, let this page into the room.
+    const [stranded, setStranded] = useState(false);
+    // What the editor held when it had to take the server's text instead.
+    const [unsent, setUnsent] = useState(null);
 
     // For the socket handlers below, which are installed once and would
     // otherwise go on seeing the language the room opened in.
@@ -80,6 +104,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     useEffect(() => {
         let created = null;
         let remoteRunTimer = null;
+        let joinTimer = null;
 
         const init = async () => {
             try {
@@ -89,7 +114,6 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 // can fire before the ref has been assigned, leaving a live
                 // socket that nothing ever disconnects.
                 created = connection;
-                socketRef.current = connection;
                 setSocket(connection);
 
                 const lost = (error) => {
@@ -98,15 +122,40 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 };
                 connection.on('connect_error', lost);
                 connection.on('disconnect', (reason) => {
+                    setJoinedAs(null);
                     // The server ended it, so the client will not retry by itself.
                     if (reason === 'io server disconnect') connection.connect();
                 });
-                // A reconnect is a new socket as far as the server's rooms go.
-                connection.on('connect', () => connection.emit(ACTIONS.JOIN, { roomId, username: name }));
-                if (connection.connected) connection.emit(ACTIONS.JOIN, { roomId, username: name });
+                // A reconnect is a new socket as far as the server's rooms go,
+                // so the room is joined again on every one, and the server
+                // answers each time. No such interview any more: there is
+                // nothing to reconnect to, and trying is stopped. No answer,
+                // or one that says it could not look: asked again a few times,
+                // and then the page says it is not connected, rather than
+                // saying "connecting" for as long as it is left open.
+                let tries = 0;
+                const enter = () => {
+                    clearTimeout(joinTimer);
+                    connection.timeout(JOIN_PATIENCE_MS).emit(ACTIONS.JOIN, { roomId, username: name }, (unanswered, answer) => {
+                        if (answer?.joined) {
+                            tries = 0;
+                            setStranded(false);
+                        } else if (answer?.gone) {
+                            setGone(true);
+                            connection.disconnect();
+                        } else if (connection.connected) {
+                            tries += 1;
+                            if (tries > JOIN_TRIES) setStranded(true);
+                            else joinTimer = setTimeout(enter, JOIN_RETRY_MS);
+                        }
+                    });
+                };
+                connection.on('connect', enter);
+                if (connection.connected) enter();
 
-                connection.on(ACTIONS.JOINED, ({ clients: present, username, language: current, lastRun, question: asked }) => {
-                    if (username !== name) toast.success(`${username} joined`);
+                connection.on(ACTIONS.JOINED, ({ clients: present, username, socketId, language: current, lastRun, question: asked }) => {
+                    if (socketId === connection.id) setJoinedAs(socketId);
+                    else toast.success(`${username} joined`);
                     setClients(present);
                     if (current) setLanguage(current);
                     if (lastRun) setRun(lastRun);
@@ -156,12 +205,18 @@ const InterviewRoom = ({ roomId, name, interview }) => {
 
         return () => {
             clearTimeout(remoteRunTimer);
+            clearTimeout(joinTimer);
             created?.disconnect();
         };
     }, [roomId, name]);
 
+    // Whoever opened this page as the host goes on being shown the host's
+    // buttons. What the server says on joining used to be able to take them
+    // away, and did, from a host whose page outlived a restart. Showing them
+    // decides nothing: the server asks the cookie each time one is used.
     const me = clients.find((client) => client.socketId === socket?.id);
-    const isHost = (me?.role ?? interview.role) === 'host';
+    const isHost = interview.role === 'host' || me?.role === 'host';
+    const standing = gone ? 'gone' : stranded ? 'failed' : link;
 
     useEffect(() => {
         if (!isHost) return undefined;
@@ -200,7 +255,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             editorApiRef.current?.replaceAll(starterFor(next, question));
         }
         setLanguage(next);
-        socketRef.current?.emit(ACTIONS.LANGUAGE, { roomId, language: next });
+        socket?.emit(ACTIONS.LANGUAGE, { roomId, language: next });
     };
 
     // A new function every render, which is fine: the button takes whatever it
@@ -210,12 +265,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         if (running || !LANGUAGES[chosen].runnable) return;
 
         setRunning({ by: name });
-        socketRef.current?.emit(ACTIONS.RUN_STARTED, { roomId });
+        socket?.emit(ACTIONS.RUN_STARTED, { roomId });
 
         const result = await runCode(chosen, codeRef.current);
         setRun({ ...result, language: chosen, by: name });
         setRunning(null);
-        socketRef.current?.emit(ACTIONS.RUN_RESULT, {
+        socket?.emit(ACTIONS.RUN_RESULT, {
             roomId,
             result: {
                 language: chosen,
@@ -229,7 +284,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
 
     const chooseQuestion = (choice, replaceCode) => {
         replaceCodeRef.current = replaceCode;
-        socketRef.current?.emit(ACTIONS.QUESTION, { roomId, question: choice }, (done) => {
+        socket?.emit(ACTIONS.QUESTION, { roomId, question: choice }, (done) => {
             if (done) return;
             replaceCodeRef.current = false;
             toast.error('The question was not changed. Reload the page and try again.');
@@ -237,14 +292,21 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         setPicking(false);
     };
 
-    const copyInvite = async () => {
+    const copy = async (text, done) => {
         try {
-            await navigator.clipboard.writeText(`${window.location.origin}/interview/${roomId}`);
-            toast.success('Invite link copied');
+            await navigator.clipboard.writeText(text);
+            toast.success(done);
         } catch (error) {
             console.error(error);
-            toast.error('Could not copy the link');
+            toast.error('Could not copy that');
         }
+    };
+    const copyInvite = () => copy(`${window.location.origin}/interview/${roomId}`, 'Invite link copied');
+    const copyCode = () => copy(codeRef.current, 'Code copied');
+
+    const restoreUnsent = () => {
+        editorApiRef.current?.replaceAll(unsent);
+        setUnsent(null);
     };
 
     const downloadCode = () => {
@@ -330,7 +392,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 <div className="iv-bar">
                     <label className="iv-field">
                         <span>Language</span>
-                        <select value={language} onChange={(event) => changeLanguage(event.target.value)}>
+                        {/* Not while apart from the room: it would change here and nowhere else. */}
+                        <select
+                            value={language}
+                            disabled={standing !== 'live'}
+                            onChange={(event) => changeLanguage(event.target.value)}
+                        >
                             {Object.entries(LANGUAGES).map(([id, { label }]) => (
                                 <option key={id} value={id}>
                                     {label}
@@ -346,6 +413,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     >
                         {running ? 'Running…' : 'Run'}
                     </button>
+                    {/* Always there, so a change in it is read out. */}
+                    <span className={`iv-standing is-${standing}`} role="status">
+                        {LINK_WORDS[standing]}
+                    </span>
                     <div className="iv-barEnd">
                         {question && !questionShown && (
                             <button className="iv-button" onClick={() => setQuestionShown(true)}>
@@ -381,6 +452,48 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     to have room for it there. Somebody whose name is remembered
                     never sees the way in, so this is where they are told. */}
                 <p className="iv-recordedStrip">{recordedNotice}</p>
+                {(standing === 'gone' || standing === 'failed') && (
+                    <div className="iv-notice is-serious" role="alert">
+                        <p>
+                            {standing === 'gone'
+                                ? 'This interview is no longer on the server, so it cannot be carried on here. The code as this page last had it is still below.'
+                                : 'The room could not be reached. The code as this page last had it is still below; reloading will show what the room has.'}
+                        </p>
+                        <div className="iv-noticeActions">
+                            <button className="iv-button" onClick={copyCode}>
+                                Copy the code
+                            </button>
+                            {standing === 'gone' ? (
+                                <Link className="iv-link" to="/">
+                                    Start a new interview
+                                </Link>
+                            ) : (
+                                <button className="iv-button" onClick={() => window.location.reload()}>
+                                    Reload
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                )}
+                {unsent !== null && (
+                    <div className="iv-notice" role="alert">
+                        <p>
+                            The editor was out of step with the room and now shows the room’s code. Something typed
+                            here may not have reached it: your version from before is kept.
+                        </p>
+                        <div className="iv-noticeActions">
+                            <button className="iv-button" onClick={() => copy(unsent, 'Your version copied')}>
+                                Copy my version
+                            </button>
+                            <button className="iv-button" onClick={restoreUnsent} disabled={standing !== 'live'}>
+                                Put my version back
+                            </button>
+                            <button className="iv-button is-quiet" onClick={() => setUnsent(null)}>
+                                Dismiss
+                            </button>
+                        </div>
+                    </div>
+                )}
                 <div className="iv-body">
                     {question && questionShown && (
                         <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
@@ -389,8 +502,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         <div className="iv-editor">
                             <Editor
                                 socket={socket}
-                                socketRef={socketRef}
                                 roomId={roomId}
+                                joinedAs={joinedAs}
+                                onLink={setLink}
+                                onUnsent={setUnsent}
                                 language={language}
                                 apiRef={editorApiRef}
                                 onRun={handleRun}

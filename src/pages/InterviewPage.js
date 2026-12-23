@@ -2,7 +2,7 @@ import './InterviewPage.css';
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import InterviewRoom from '../components/InterviewRoom';
-import { interviewAddress, jsonOrNull } from '../api';
+import { fetchInterview } from '../api';
 import { MAX_NAME, rememberedName, rememberName } from '../session';
 
 /**
@@ -12,32 +12,45 @@ import { MAX_NAME, rememberedName, rememberName } from '../session';
  * the server set when the interview was created, not by which link you hold, so
  * there is no second, secret link to send to the wrong person.
  *
- * Three things can be true on arrival: the interview does not exist, we do not
- * know what to call you yet, or you can go in.
+ * Four things can be true on arrival: the interview does not exist, the server
+ * could not be asked, we do not know what to call you yet, or you can go in.
  */
 const InterviewPage = () => {
     const { roomId } = useParams();
-    // undefined while asking, null when there is no such interview.
-    const [interview, setInterview] = useState(undefined);
+    // null while asking; then what `fetchInterview` resolved to.
+    const [found, setFound] = useState(null);
+    const [asked, setAsked] = useState(0);
     const [name, setName] = useState(rememberedName);
     const [draft, setDraft] = useState('');
 
     useEffect(() => {
         let cancelled = false;
-        setInterview(undefined);
-        jsonOrNull(interviewAddress(roomId)).then((found) => {
-            if (!cancelled) setInterview(found);
+        setFound(null);
+        fetchInterview(roomId).then((answer) => {
+            if (!cancelled) setFound(answer);
         });
         return () => {
             cancelled = true;
         };
-    }, [roomId]);
+    }, [roomId, asked]);
 
-    if (interview === undefined) {
+    if (found === null) {
         return <div className="iv-gate">Opening the interview…</div>;
     }
 
-    if (interview === null) {
+    if (found.failed) {
+        return (
+            <div className="iv-gate">
+                <h2>The interview could not be opened</h2>
+                <p>The server did not answer. The interview may well still be there.</p>
+                <button type="button" className="btn createBtn" onClick={() => setAsked((times) => times + 1)}>
+                    Try again
+                </button>
+            </div>
+        );
+    }
+
+    if (found.missing) {
         return (
             <div className="iv-gate">
                 <h2>This interview does not exist or has expired</h2>
@@ -49,6 +62,7 @@ const InterviewPage = () => {
         );
     }
 
+    const { interview } = found;
     if (!name) {
         const enter = (event) => {
             event.preventDefault();

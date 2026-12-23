@@ -37,6 +37,12 @@ const EVENT_GAP_MS = 250;
 /** The most characters one paste report may claim. Nothing is done with the number but show it. */
 const MAX_PASTE_REPORT = 10 * 1000 * 1000;
 
+/** What a socket is told when it sends something for a room it has not joined. */
+const NOT_IN_ROOM = { reason: 'join the room first', code: 'not-in-room' };
+
+/** A position in a document, or a revision of one, as a client may state it. */
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
 /**
  * Register a handler that cannot take the process down.
  *
@@ -105,19 +111,36 @@ function attach(io) {
     let connections = 0;
 
     /**
+     * Whether this socket has joined this room, and is still connected.
+     *
+     * Asked of the server's own note of who it let in, and not of Socket.IO's
+     * list of rooms, which is what every check here used to read. That list
+     * has every socket in a room named after itself, so a socket that gave its
+     * own id as the room was in it without joining anything, and could set a
+     * language or open a document for a room that is nobody's.
+     */
+    const inRoom = (socket, roomId) => socket.connected && socket.data.joined?.has(roomId) === true;
+
+    /**
+     * The same, for something that may be sent straight after joining.
+     *
+     * Joining looks the interview up, which takes a moment, and a client that
+     * sends "join" and "send me the text" one after the other is in the right:
+     * so this waits for a join that is under way before it answers.
+     */
+    async function nowInRoom(socket, roomId) {
+        await socket.data.joining?.get(roomId);
+        return inRoom(socket, roomId);
+    }
+
+    /**
      * Who an event in a room's recording is from: the name this socket gave,
      * and a number that is this connection's alone. The name is for reading.
      * The number is what tells two connections apart when they gave the same
      * name, which anybody can.
-     *
-     * The name is given only for a socket that is in the room. An edit is
-     * taken from one that is not: a browser that reconnects sends what it was
-     * holding before it has joined again, and turning that away would lose it.
-     * But a socket outside the room has shown nobody in it a name, so its
-     * edits go on the record as nobody's.
      */
-    const from = (socket, roomId) => ({
-        by: socket.rooms.has(roomId) ? userSocketMap[socket.id] : undefined,
+    const from = (socket) => ({
+        by: userSocketMap[socket.id],
         who: (socket.data.connection ??= ++connections),
     });
 
@@ -164,15 +187,14 @@ function attach(io) {
     /**
      * Put this socket's arrival in the recording, once.
      *
-     * Tried both when the socket has joined and when it is handed the room's
-     * text, and kept by whichever comes second. It takes both: joining is
-     * where the name comes from, and handing out the text is what starts a
-     * recording. A browser sends the two in either order, and asks for the
-     * text again after a bad reconnect, which is not arriving twice.
+     * Tried both when the socket joins and when it is handed the room's text,
+     * because the first person into a room joins before there is a recording
+     * to put anything in: handing out the text is what starts one. Asking for
+     * the text again, after an edit was refused, is not arriving twice.
      */
     function noteArrival(socket, roomId) {
-        if (!socket.data.joined?.has(roomId) || socket.data.recorded?.has(roomId)) return;
-        if (recording.note(roomId, { kind: 'joined', ...from(socket, roomId) })) {
+        if (socket.data.recorded?.has(roomId)) return;
+        if (recording.note(roomId, { kind: 'joined', ...from(socket) })) {
             (socket.data.recorded ??= new Set()).add(roomId);
         }
     }
@@ -184,7 +206,7 @@ function attach(io) {
         try {
             // A room with nothing saved opens with the starter for the question
             // and language the interview is in. Without a store a room is
-            // forgotten when it empties, and an interviewer who picked Python
+            // forgotten a while after it empties, and an interviewer who picked Python
             // and stepped out would come back to JavaScript's starter under
             // Python's colours.
             const [language, question] = await Promise.all([
@@ -196,6 +218,12 @@ function attach(io) {
             // Only this path awaits; operations stay synchronous so nothing can
             // interleave in the ordering.
             const opened = await otRooms.join(roomId, socket.id, userSocketMap[socket.id], starter);
+            // Gone while the room was being read back. Its `disconnecting` ran
+            // before the room knew of it, so nothing else will let go of it.
+            if (!inRoom(socket, roomId)) {
+                otRooms.leave(roomId, socket.id);
+                return;
+            }
             // Before anything else can run, so the recording starts from
             // exactly the text this socket is about to be sent.
             recording.resume(roomId, opened);
@@ -211,24 +239,39 @@ function attach(io) {
     io.on('connection', (socket) => {
         console.log('🚀 Socket connected:', socket.id);
 
-        listen(socket, ACTIONS.JOIN, async ({ roomId, username }) => {
-            if (typeof roomId !== 'string' || roomId.length === 0 || roomId.length > MAX_ROOM_ID) return;
-            if (typeof username !== 'string' || username.length === 0 || username.length > MAX_NAME) return;
-
-            // Before the first await, so a SYNC that arrives while the role is
-            // being looked up still finds a name to record.
-            userSocketMap[socket.id] = username;
-            socket.join(roomId);
-
-            const [host, language, lastRun, question] = await Promise.all([
+        /*
+         * The way into a room, and the only one: everything else here is
+         * refused from a socket that has not been through it.
+         *
+         * A room is an interview somebody created. This used to let a socket
+         * into any name it gave, and keep a record for each, so a few thousand
+         * made-up names filled the space the real ones are kept in and nobody
+         * could create an interview. It also answers the browser that asked,
+         * which is how a page left open across a restart finds out its
+         * interview is not there any more, instead of typing into a room
+         * nobody else will ever be shown.
+         */
+        async function join(roomId, username, answer) {
+            const interview = await interviews.find(roomId);
+            if (!interview) {
+                answer({ gone: true });
+                return;
+            }
+            const { language } = interview;
+            const [host, lastRun, question] = await Promise.all([
                 isHost(socket, roomId),
-                interviews.languageOf(roomId),
                 interviews.lastRunOf(roomId),
                 interviews.questionOf(roomId),
             ]);
-            // An await happened; the socket may have gone in the meantime.
-            if (!socket.rooms.has(roomId)) return;
-            // Kept on the socket, so it goes when the socket does.
+            // Awaits happened; the socket may have gone in the meantime.
+            if (!socket.connected) return;
+
+            // All at once and with nothing awaited between, so there is no
+            // moment when the socket is half in: named but not counted, or in
+            // the room but not yet known to be its host.
+            userSocketMap[socket.id] = username;
+            socket.join(roomId);
+            // Kept on the socket, so they go when the socket does.
             if (host) (socket.data.hosting ??= new Set()).add(roomId);
             (socket.data.joined ??= new Set()).add(roomId);
             noteArrival(socket, roomId);
@@ -244,12 +287,38 @@ function attach(io) {
             // Only the joiner needs these. Everybody else was here.
             socket.emit(ACTIONS.JOINED, { ...joined, lastRun, question });
             socket.to(roomId).emit(ACTIONS.JOINED, joined);
+            answer({ joined: true });
+        }
+
+        listen(socket, ACTIONS.JOIN, ({ roomId, username }, answer) => {
+            const wellFormed =
+                typeof roomId === 'string' && roomId.length > 0 && roomId.length <= MAX_ROOM_ID &&
+                typeof username === 'string' && username.length > 0 && username.length <= MAX_NAME;
+            if (!wellFormed) {
+                answer({ refused: true });
+                return undefined;
+            }
+
+            // Could not be looked up, which is not the same as not being
+            // there: the browser is told, so that it asks again instead of
+            // waiting on an answer that is not coming.
+            const underWay = join(roomId, username, answer).catch((error) => {
+                console.error('[socket] joining failed:', error?.message);
+                answer({ failed: true });
+            });
+            // Kept while it is under way, and no longer, for `nowInRoom` to wait on.
+            const joining = (socket.data.joining ??= new Map());
+            joining.set(roomId, underWay);
+            underWay.then(() => {
+                if (joining.get(roomId) === underWay) joining.delete(roomId);
+            });
+            return underWay;
         });
 
         listen(socket, ACTIONS.LANGUAGE, async ({ roomId, language }) => {
-            if (!socket.rooms.has(roomId) || !spaced(socket, 'languageAt')) return;
+            if (!inRoom(socket, roomId) || !spaced(socket, 'languageAt')) return;
             if (!(await interviews.setLanguage(roomId, language))) return;
-            recording.note(roomId, { kind: 'language', ...from(socket, roomId), language });
+            recording.note(roomId, { kind: 'language', ...from(socket), language });
             io.to(roomId).emit(ACTIONS.LANGUAGE, { language, by: userSocketMap[socket.id] });
         });
 
@@ -263,7 +332,7 @@ function attach(io) {
          */
         listen(socket, ACTIONS.QUESTION, async ({ roomId, question }, answer) => {
             const set =
-                socket.rooms.has(roomId) &&
+                inRoom(socket, roomId) &&
                 spaced(socket, 'questionAt') &&
                 (await isHost(socket, roomId)) &&
                 (await interviews.setQuestion(roomId, question));
@@ -271,7 +340,7 @@ function attach(io) {
             // looking at a question that did not change.
             answer(Boolean(set));
             if (!set) return;
-            recording.note(roomId, { kind: 'question', ...from(socket, roomId), title: set.question?.title ?? null });
+            recording.note(roomId, { kind: 'question', ...from(socket), title: set.question?.title ?? null });
             // Before anybody is told, so the starter that follows is known for one.
             recording.expect(roomId, startersFor(set.question));
             // What was just set, not what the room holds by now: read again
@@ -295,17 +364,17 @@ function attach(io) {
          * a person could produce.
          */
         listen(socket, ACTIONS.RUN_STARTED, ({ roomId }) => {
-            if (!socket.rooms.has(roomId) || !spaced(socket, 'runStartedAt')) return;
+            if (!inRoom(socket, roomId) || !spaced(socket, 'runStartedAt')) return;
             socket.in(roomId).emit(ACTIONS.RUN_STARTED, { by: userSocketMap[socket.id] });
         });
 
         listen(socket, ACTIONS.RUN_RESULT, async ({ roomId, result }) => {
-            if (!socket.rooms.has(roomId)) return;
+            if (!inRoom(socket, roomId)) return;
             const run = cleanRun(result);
             if (!run || !spaced(socket, 'runResultAt')) return;
 
             const shown = { ...run, by: userSocketMap[socket.id], at: Date.now() };
-            recording.note(roomId, { kind: 'run', ...from(socket, roomId), status: run.status });
+            recording.note(roomId, { kind: 'run', ...from(socket), status: run.status });
             socket.in(roomId).emit(ACTIONS.RUN_RESULT, shown);
             await interviews.rememberRun(roomId, shown);
         });
@@ -320,9 +389,9 @@ function attach(io) {
          * happened is the server's clock, never the message's.
          */
         listen(socket, ACTIONS.PASTE, ({ roomId, chars }) => {
-            if (!socket.rooms.has(roomId) || !Number.isSafeInteger(chars) || chars < 1) return;
+            if (!inRoom(socket, roomId) || !Number.isSafeInteger(chars) || chars < 1) return;
             if (!spaced(socket, 'pasteAt')) return;
-            recording.note(roomId, { kind: 'paste', ...from(socket, roomId), chars: Math.min(chars, MAX_PASTE_REPORT) });
+            recording.note(roomId, { kind: 'paste', ...from(socket), chars: Math.min(chars, MAX_PASTE_REPORT) });
         });
 
         /*
@@ -334,9 +403,8 @@ function attach(io) {
          * up whatever was said last is what is recorded, if it is a change.
          */
         listen(socket, ACTIONS.ATTENTION, ({ roomId, away }) => {
-            // Not until joining has finished, because that is when it is known
-            // who is hosting, and the interviewer is not the one being watched.
-            if (typeof away !== 'boolean' || !socket.data.joined?.has(roomId)) return;
+            // The interviewer is not the one being watched.
+            if (typeof away !== 'boolean' || !inRoom(socket, roomId)) return;
             if (socket.data.hosting?.has(roomId)) return;
 
             const rooms = (socket.data.attention ??= new Map());
@@ -347,10 +415,10 @@ function attach(io) {
 
             const settle = () => {
                 attention.waiting = null;
-                if (attention.said === attention.away || !socket.rooms.has(roomId)) return;
+                if (attention.said === attention.away || !inRoom(socket, roomId)) return;
                 // Believed only once it is on the record: a report made before
                 // there is a recording is one to take again when there is.
-                if (!recording.note(roomId, { kind: attention.said ? 'away' : 'back', ...from(socket, roomId) })) return;
+                if (!recording.note(roomId, { kind: attention.said ? 'away' : 'back', ...from(socket) })) return;
                 attention.away = attention.said;
                 attention.waiting = setTimeout(settle, EVENT_GAP_MS);
                 attention.waiting.unref?.();
@@ -363,7 +431,18 @@ function attach(io) {
         // listens for it mounts after the socket connects, so the broadcast
         // could arrive before anything was listening and the editor stayed
         // empty. Asking is not subject to that ordering.
-        listen(socket, ACTIONS.SYNC, ({ roomId }) => openRoom(socket, roomId, 'sync'));
+        //
+        // Asked from outside the room it is refused, and said to be: the
+        // client is waiting for a document and has to be told none is coming.
+        // It used to be answered for any room named, in any shape, by anybody,
+        // and each one opened was a document kept for good.
+        listen(socket, ACTIONS.SYNC, async ({ roomId }) => {
+            if (!(await nowInRoom(socket, roomId))) {
+                socket.emit(ACTIONS.OT_ERROR, NOT_IN_ROOM);
+                return;
+            }
+            await openRoom(socket, roomId, 'sync');
+        });
 
         /*
          * A reconnecting client asking what it missed.
@@ -375,11 +454,17 @@ function attach(io) {
          *
          * `catchUp` is synchronous, unlike SYNC: a room that is already open is
          * the only case it answers, and it says `resync` for every other — including a
-         * revision the room has compacted past, and anything the client sends that
-         * is not a revision this server issued. The fallback is the snapshot path,
-         * so the worst outcome is the behaviour that existed before this route.
+         * revision the room has compacted past, a room that is no longer open
+         * here, and anything the client sends that is not a revision this
+         * server issued. The fallback is the snapshot path, so the worst
+         * outcome is the behaviour that existed before this route.
          */
         listen(socket, ACTIONS.RESYNC, async ({ roomId, revision }) => {
+            if (!(await nowInRoom(socket, roomId))) {
+                metrics.recordCatchUp('rejected');
+                socket.emit(ACTIONS.OT_ERROR, NOT_IN_ROOM);
+                return;
+            }
             const result = otRooms.catchUp(roomId, socket.id, revision);
 
             if (result.error) {
@@ -398,10 +483,21 @@ function attach(io) {
             }
 
             metrics.recordCatchUp('caught-up');
-            socket.emit(ACTIONS.MISSED, { missed: result.missed, revision: result.revision });
+            socket.emit(ACTIONS.MISSED, result);
         });
 
+        /*
+         * An edit. Taken only from a socket in the room: it used to be taken
+         * from any socket that named a room that was open, which is to say
+         * that anybody who learnt an interview's address could write into it
+         * without ever appearing in it.
+         */
         listen(socket, ACTIONS.OPERATION, ({ roomId, message }) => {
+            if (!inRoom(socket, roomId)) {
+                metrics.recordOperation('rejected', 0);
+                socket.emit(ACTIONS.OT_ERROR, NOT_IN_ROOM);
+                return;
+            }
             const startedAt = process.hrtime.bigint();
             const result = otRooms.operation(roomId, socket.id, message);
             const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
@@ -430,30 +526,36 @@ function attach(io) {
             if (result.broadcast) {
                 // In the same turn as the edit, so the recording has them in
                 // the order the room does.
-                recording.edit(roomId, result.broadcast, from(socket, roomId));
+                recording.edit(roomId, result.broadcast, from(socket));
                 socket.in(roomId).emit(ACTIONS.OPERATION, result.broadcast);
             }
             socket.emit(ACTIONS.ACK, result.ack);
         });
 
+        // Where somebody's cursor is. Kept and passed on, so it is only what a
+        // cursor is: two places in the document and the revision they are
+        // counted at. Anything else used to be stored and sent to the room as
+        // it came.
         listen(socket, ACTIONS.CURSOR, ({ roomId, selection, revision }) => {
-            const username = userSocketMap[socket.id];
-            otRooms.cursor(roomId, socket.id, { selection, revision, username });
-            socket.in(roomId).emit(ACTIONS.CURSOR, {
-                socketId: socket.id,
-                selection,
+            if (!inRoom(socket, roomId)) return;
+            if (!isCount(selection?.anchor) || !isCount(selection?.head) || !isCount(revision)) return;
+
+            const cursor = {
+                selection: { anchor: selection.anchor, head: selection.head },
                 revision,
-                username,
-            });
+                username: userSocketMap[socket.id],
+            };
+            otRooms.cursor(roomId, socket.id, cursor);
+            socket.in(roomId).emit(ACTIONS.CURSOR, { socketId: socket.id, ...cursor });
         });
 
         socket.on('disconnecting', () => {
-            const rooms = [...socket.rooms];
-            rooms.forEach((roomId) => {
-                // Read before leaving: the last one out takes the room with them.
+            // The rooms this socket was let into, not Socket.IO's list: that
+            // one has a room in it named after the socket itself.
+            (socket.data.joined ?? []).forEach((roomId) => {
                 recording.rest(roomId, otRooms.snapshot(roomId));
                 if (socket.data.recorded?.has(roomId)) {
-                    recording.note(roomId, { kind: 'left', ...from(socket, roomId) });
+                    recording.note(roomId, { kind: 'left', ...from(socket) });
                 }
                 otRooms.leave(roomId, socket.id);
                 socket.in(roomId).emit(ACTIONS.DISCONNECTED, {

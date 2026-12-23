@@ -1016,3 +1016,65 @@ textarea.iv-input {
         border-top: 1px solid #343746;
     }
 }
+
+/* How the editor stands with the room. Quiet while all is well. */
+.iv-standing {
+    font-size: 13px;
+    color: #9aa0b4;
+    white-space: nowrap;
+}
+
+.iv-standing::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: #4aed88;
+}
+
+.iv-standing.is-connecting::before,
+.iv-standing.is-offline::before {
+    background: #f1c75b;
+}
+
+.iv-standing.is-offline,
+.iv-standing.is-failed,
+.iv-standing.is-gone {
+    color: #f2f2f2;
+}
+
+.iv-standing.is-failed::before,
+.iv-standing.is-gone::before {
+    background: #ff9c8a;
+}
+
+/* Something the page has to say about the room, above the code. */
+.iv-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 16px;
+    border-left: 3px solid #f1c75b;
+    background: #1c1e29;
+    color: #f2f2f2;
+    font-size: 14px;
+}
+
+.iv-notice.is-serious {
+    border-left-color: #ff9c8a;
+}
+
+.iv-notice p {
+    flex: 1 1 320px;
+    margin: 0;
+}
+
+.iv-noticeActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}

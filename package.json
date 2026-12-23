@@ -94,7 +94,7 @@
     "docker:logs": "docker-compose logs -f",
     "docker:logs:app": "docker-compose logs -f app",
     "docker:clean": "docker system prune -af && docker volume prune -f",
-    "test:convergence": "node test-convergence.mjs local",
+    "test:convergence": "node test-convergence.mjs",
     "test:server": "node --test services/*.test.js ./*.test.js",
     "test:browser": "node e2e/two-people.mjs",
     "chaos": "node chaos/chaos.mjs",

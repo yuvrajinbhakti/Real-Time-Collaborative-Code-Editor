@@ -51,8 +51,9 @@ let loading = null;
 const store = require('./ot-store');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
 
-function init(redisService = null) {
+function init(redisService = null, { lingerMs: linger } = {}) {
   store.use(redisService);
+  if (Number.isFinite(linger) && linger >= 0) lingerMs = linger;
   if (!loading) loading = import('ot-core/server').then((m) => { Server = m.Server; });
   return loading;
 }
@@ -101,6 +102,19 @@ const CATCH_UP_LIMIT = 200;
 const CATCH_UP_BUDGET = 12;
 const CATCH_UP_WINDOW_MS = 10000;
 
+/**
+ * How long a room is kept after the last person in it has gone.
+ *
+ * It used to go at once. A network that drops for two seconds drops everybody
+ * in the room for two seconds, and one person working alone is everybody: the
+ * room was deleted under them, and without a store the text with it, so they
+ * came back to an empty file and an error for every key they pressed. Ten
+ * minutes covers a connection that wobbles and a laptop lid that is shut and
+ * opened again, and costs one document and its recent history per room for
+ * that long. `init` takes another figure, for a test that wants a room gone.
+ */
+let lingerMs = 10 * 60 * 1000;
+
 /** @type {Map<string, { server: Server, sockets: Set<string>, cursors: Map<string, object> }>} */
 const rooms = new Map();
 
@@ -146,6 +160,7 @@ async function ensure(roomId, starter = STARTER) {
       cursors: new Map(),
       dirty: false,
       saveTimer: null,
+      lingerTimer: null,
     };
     // Re-check: an await happened, and a concurrent caller may have won.
     const raced = rooms.get(roomId);
@@ -200,7 +215,7 @@ function requireServer() {
 async function join(roomId, socketId, username, starter) {
   requireServer();
   const it = await ensure(roomId, starter);
-  it.sockets.add(socketId);
+  admit(it, socketId);
 
   // Who has used this room, keyed by name so returning updates rather than
   // duplicates. The version of this idea in the other repository inserted into
@@ -212,14 +227,21 @@ async function join(roomId, socketId, username, starter) {
   if (username) store.recordParticipant(roomId, username);
 
   const { document, revision } = it.server.snapshot();
-  return {
-    document,
-    revision,
-    recent,
-    cursors: [...it.cursors.entries()]
-      .filter(([id]) => id !== socketId)
-      .map(([id, cursor]) => ({ socketId: id, ...cursor })),
-  };
+  return { document, revision, recent, cursors: cursorsFor(it, socketId) };
+}
+
+/** This socket is using the room, so the room is not on its way out. */
+function admit(it, socketId) {
+  it.sockets.add(socketId);
+  clearTimeout(it.lingerTimer);
+  it.lingerTimer = null;
+}
+
+/** Where everybody else's cursor is, for somebody who has just arrived or come back. */
+function cursorsFor(it, socketId) {
+  return [...it.cursors.entries()]
+    .filter(([id]) => id !== socketId)
+    .map(([id, cursor]) => ({ socketId: id, ...cursor }));
 }
 
 /**
@@ -282,14 +304,22 @@ const catchUpSpend = new Map();
  * to send a snapshot instead. That is the fail-closed direction — a snapshot
  * is always correct and its size is the document's, not the caller's choice.
  *
+ * A room that is not open here is `resync` as well, not an error: it was
+ * dropped while this client was away, or the server was restarted, and either
+ * way the room as it now stands is the answer.
+ *
+ * Whoever is caught up is in the room from then on, the same as somebody
+ * handed a snapshot. They used not to be counted, so the room could be dropped
+ * when everybody else left, under the one person still typing in it.
+ *
  * @param {string} roomId
  * @param {string} socketId
  * @param {unknown} revision the client's claim about where it is
- * @returns {{ missed: Array, revision: number } | { resync: true } | { error: string }}
+ * @returns {{ missed: Array, revision: number, cursors: Array } | { resync: true } | { error: string }}
  */
 function catchUp(roomId, socketId, revision) {
   const it = existing(roomId);
-  if (!it) return { error: `room ${roomId} has not been opened; sync first` };
+  if (!it) return { resync: true };
 
   const now = Date.now();
   const spend = catchUpSpend.get(socketId);
@@ -309,11 +339,12 @@ function catchUp(roomId, socketId, revision) {
   }
 
   const behind = it.server.revision - revision;
-  if (behind === 0) return { missed: [], revision: it.server.revision };
   if (behind > CATCH_UP_LIMIT) return { resync: true };
 
   try {
-    return { missed: it.server.since(revision), revision: it.server.revision };
+    const missed = behind === 0 ? [] : it.server.since(revision);
+    admit(it, socketId);
+    return { missed, revision: it.server.revision, cursors: cursorsFor(it, socketId) };
   } catch {
     // since() throws once that revision has been compacted away. The client is
     // further behind than the room still remembers, which is exactly what a
@@ -338,12 +369,10 @@ function cursor(roomId, socketId, { selection, revision, username }) {
 }
 
 /**
- * Somebody left. Drops their cursor, and the room once it is empty.
+ * Somebody left. Drops their cursor, and the room a while after it is empty.
  *
- * The room's document goes with it, which is the same lifetime the previous
- * implementation had — nothing was persisted before either. Keeping the `Server`
- * around for an empty room would leak one document and its history per room ever
- * opened.
+ * Not at once: see `lingerMs`. Not never, either: keeping the `Server` around
+ * for good would leak one document and its history per room ever opened.
  */
 function leave(roomId, socketId) {
   // Unconditional, and before the room lookup: a socket's catch-up budget is
@@ -354,20 +383,32 @@ function leave(roomId, socketId) {
 
   const it = rooms.get(roomId);
   if (!it) return;
-  it.sockets.delete(socketId);
   it.cursors.delete(socketId);
   it.server.forget(socketId);
+  // Somebody who was never handed this room's text leaving it changes
+  // nothing. Without this, each one to pass through an empty room saved it
+  // again and gave it another ten minutes.
+  if (!it.sockets.delete(socketId) || it.sockets.size > 0) return;
 
-  if (it.sockets.size === 0) {
-    // Last one out saves the document, then the room leaves memory. Without a
-    // store this is the same lifetime as before — the text goes when the room
-    // does — which is why the save is awaited nowhere and its failure is not an
-    // error: persistence is a bonus, not a precondition for having been able to
-    // edit.
-    flushSave(roomId, it);
-    if (it.saveTimer) clearTimeout(it.saveTimer);
-    rooms.delete(roomId);
+  // Last one out saves the document. The save is awaited nowhere and its
+  // failure is not an error: persistence is a bonus, not a precondition for
+  // having been able to edit.
+  flushSave(roomId, it);
+  if (it.saveTimer) clearTimeout(it.saveTimer);
+  it.saveTimer = null;
+
+  const drop = () => {
+    // Somebody may have come back, and gone again, since this was set.
+    if (it.sockets.size === 0 && rooms.get(roomId) === it) rooms.delete(roomId);
+  };
+  clearTimeout(it.lingerTimer);
+  if (lingerMs === 0) {
+    drop();
+    return;
   }
+  it.lingerTimer = setTimeout(drop, lingerMs);
+  // An empty room is no reason to keep the process alive.
+  it.lingerTimer.unref?.();
 }
 
 /**
@@ -398,6 +439,24 @@ function flushSave(roomId, it) {
   store.save(roomId, { document, revision });
 }
 
+/**
+ * Write every open room to the store now, and resolve with how many were.
+ *
+ * For a process that has been told to stop: a room is otherwise written a
+ * couple of seconds after its last edit, and those seconds are what a deploy
+ * used to cost everybody who was typing.
+ */
+async function saveAll() {
+  if (!store.enabled) return 0;
+  const written = await Promise.all(
+    [...rooms.entries()].map(([roomId, it]) => {
+      const { document, revision } = it.server.snapshot();
+      return store.save(roomId, { document, revision });
+    })
+  );
+  return written.filter(Boolean).length;
+}
+
 /** The current text, for the features that want a document rather than edits. */
 function document(roomId) {
   const it = rooms.get(roomId);
@@ -423,4 +482,4 @@ function stats() {
   }));
 }
 
-module.exports = { init, join, operation, catchUp, cursor, leave, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };
+module.exports = { init, join, operation, catchUp, cursor, leave, saveAll, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };

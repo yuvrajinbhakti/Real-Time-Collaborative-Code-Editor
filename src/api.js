@@ -15,3 +15,20 @@ export const jsonOrNull = (address) =>
     fetch(address)
         .then((response) => (response.ok ? response.json() : null))
         .catch(() => null);
+
+/**
+ * An interview, with the two ways of not getting one told apart.
+ *
+ * `jsonOrNull` cannot say which it was, and the page that opens an interview
+ * used to tell everybody the interview did not exist: true of a wrong link,
+ * and false, and alarming, of a server that was restarting or a train in a
+ * tunnel. Resolves to `{ interview }`, `{ missing: true }` when the server
+ * says there is none, or `{ failed: true }` when it could not be asked.
+ */
+export const fetchInterview = (roomId) =>
+    fetch(interviewAddress(roomId))
+        .then(async (response) => {
+            if (response.ok) return { interview: await response.json() };
+            return response.status === 404 ? { missing: true } : { failed: true };
+        })
+        .catch(() => ({ failed: true }));
