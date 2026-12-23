@@ -33,12 +33,39 @@ const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES } = require('./src/l
 
 /** The least time between two messages of one kind from one socket, for the kinds a person sends by hand. */
 const EVENT_GAP_MS = 250;
+const BY_HAND = { burst: 1, everyMs: EVENT_GAP_MS };
 
 /** The most characters one paste report may claim. Nothing is done with the number but show it. */
 const MAX_PASTE_REPORT = 10 * 1000 * 1000;
 
 /** What a socket is told when it sends something for a room it has not joined. */
 const NOT_IN_ROOM = { reason: 'join the room first', code: 'not-in-room' };
+
+/** And when it sends more than anybody at a keyboard could. */
+const TOO_FAST = { reason: 'too many requests; slow down', code: 'too-fast' };
+
+/**
+ * How much of each thing one socket may do: so many at once, and one more
+ * every so many milliseconds after.
+ *
+ * None of these had a limit. Joining and asking for the text each cost a
+ * look in the store; an edit costs a rebase against the room's history and a
+ * message to everybody in it; a cursor costs the message. The figures are
+ * several times what the editor does at its busiest, which sends one edit at
+ * a time and waits for the answer, so nobody typing meets them. The rest are
+ * things done by hand, one at a time.
+ */
+const RATES = {
+    join: { burst: 30, everyMs: 1000 },
+    text: { burst: 10, everyMs: 2000 },
+    edit: { burst: 300, everyMs: 1000 / 60 },
+    cursor: { burst: 120, everyMs: 1000 / 60 },
+    language: BY_HAND,
+    question: BY_HAND,
+    runStarted: BY_HAND,
+    runResult: BY_HAND,
+    paste: BY_HAND,
+};
 
 /** A position in a document, or a revision of one, as a client may state it. */
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -159,12 +186,15 @@ function attach(io) {
         return interviews.isHost(roomId, hostCookie.read(headers.cookie, roomId));
     }
 
-    /** Whether enough time has passed since this socket's last message of this kind. */
-    function spaced(socket, kind) {
+    /** Whether this socket still has some of its allowance for this kind of thing, which is then one less. */
+    function allowed(socket, kind) {
+        const { burst, everyMs } = RATES[kind];
         const now = Date.now();
-        const last = socket.data[kind] ?? 0;
-        if (now - last < EVENT_GAP_MS) return false;
-        socket.data[kind] = now;
+        const bucket = ((socket.data.rates ??= {})[kind] ??= { left: burst, at: now });
+        bucket.left = Math.min(burst, bucket.left + (now - bucket.at) / everyMs);
+        bucket.at = now;
+        if (bucket.left < 1) return false;
+        bucket.left -= 1;
         return true;
     }
 
@@ -298,6 +328,11 @@ function attach(io) {
                 answer({ refused: true });
                 return undefined;
             }
+            // The browser asks again in a few seconds, by which time it may.
+            if (!allowed(socket, 'join')) {
+                answer({ failed: true });
+                return undefined;
+            }
 
             // Could not be looked up, which is not the same as not being
             // there: the browser is told, so that it asks again instead of
@@ -316,7 +351,7 @@ function attach(io) {
         });
 
         listen(socket, ACTIONS.LANGUAGE, async ({ roomId, language }) => {
-            if (!inRoom(socket, roomId) || !spaced(socket, 'languageAt')) return;
+            if (!inRoom(socket, roomId) || !allowed(socket, 'language')) return;
             if (!(await interviews.setLanguage(roomId, language))) return;
             recording.note(roomId, { kind: 'language', ...from(socket), language });
             io.to(roomId).emit(ACTIONS.LANGUAGE, { language, by: userSocketMap[socket.id] });
@@ -333,7 +368,7 @@ function attach(io) {
         listen(socket, ACTIONS.QUESTION, async ({ roomId, question }, answer) => {
             const set =
                 inRoom(socket, roomId) &&
-                spaced(socket, 'questionAt') &&
+                allowed(socket, 'question') &&
                 (await isHost(socket, roomId)) &&
                 (await interviews.setQuestion(roomId, question));
             // Whoever asked is told either way, so the interviewer is not left
@@ -364,14 +399,14 @@ function attach(io) {
          * a person could produce.
          */
         listen(socket, ACTIONS.RUN_STARTED, ({ roomId }) => {
-            if (!inRoom(socket, roomId) || !spaced(socket, 'runStartedAt')) return;
+            if (!inRoom(socket, roomId) || !allowed(socket, 'runStarted')) return;
             socket.in(roomId).emit(ACTIONS.RUN_STARTED, { by: userSocketMap[socket.id] });
         });
 
         listen(socket, ACTIONS.RUN_RESULT, async ({ roomId, result }) => {
             if (!inRoom(socket, roomId)) return;
             const run = cleanRun(result);
-            if (!run || !spaced(socket, 'runResultAt')) return;
+            if (!run || !allowed(socket, 'runResult')) return;
 
             const shown = { ...run, by: userSocketMap[socket.id], at: Date.now() };
             recording.note(roomId, { kind: 'run', ...from(socket), status: run.status });
@@ -390,7 +425,7 @@ function attach(io) {
          */
         listen(socket, ACTIONS.PASTE, ({ roomId, chars }) => {
             if (!inRoom(socket, roomId) || !Number.isSafeInteger(chars) || chars < 1) return;
-            if (!spaced(socket, 'pasteAt')) return;
+            if (!allowed(socket, 'paste')) return;
             recording.note(roomId, { kind: 'paste', ...from(socket), chars: Math.min(chars, MAX_PASTE_REPORT) });
         });
 
@@ -441,6 +476,10 @@ function attach(io) {
                 socket.emit(ACTIONS.OT_ERROR, NOT_IN_ROOM);
                 return;
             }
+            if (!allowed(socket, 'text')) {
+                socket.emit(ACTIONS.OT_ERROR, TOO_FAST);
+                return;
+            }
             await openRoom(socket, roomId, 'sync');
         });
 
@@ -478,6 +517,10 @@ function attach(io) {
                 // already lost its unconfirmed work by this point, whether or not
                 // re-opening the room succeeds.
                 metrics.recordCatchUp('snapshot');
+                if (!allowed(socket, 'text')) {
+                    socket.emit(ACTIONS.OT_ERROR, TOO_FAST);
+                    return;
+                }
                 await openRoom(socket, roomId, 'resync fallback');
                 return;
             }
@@ -493,9 +536,12 @@ function attach(io) {
          * without ever appearing in it.
          */
         listen(socket, ACTIONS.OPERATION, ({ roomId, message }) => {
-            if (!inRoom(socket, roomId)) {
+            let refusal = null;
+            if (!inRoom(socket, roomId)) refusal = NOT_IN_ROOM;
+            else if (!allowed(socket, 'edit')) refusal = TOO_FAST;
+            if (refusal) {
                 metrics.recordOperation('rejected', 0);
-                socket.emit(ACTIONS.OT_ERROR, NOT_IN_ROOM);
+                socket.emit(ACTIONS.OT_ERROR, refusal);
                 return;
             }
             const startedAt = process.hrtime.bigint();
@@ -537,7 +583,7 @@ function attach(io) {
         // counted at. Anything else used to be stored and sent to the room as
         // it came.
         listen(socket, ACTIONS.CURSOR, ({ roomId, selection, revision }) => {
-            if (!inRoom(socket, roomId)) return;
+            if (!inRoom(socket, roomId) || !allowed(socket, 'cursor')) return;
             if (!isCount(selection?.anchor) || !isCount(selection?.head) || !isCount(revision)) return;
 
             const cursor = {

@@ -5,6 +5,7 @@ import ACTIONS from '../Actions';
 import { interviewAddress } from '../api';
 import { reportAttention } from '../attention';
 import languages from '../languages';
+import limits from '../limits';
 import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
 import Client from './Client';
@@ -90,6 +91,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         codeRef.current = code;
     }, []);
     const closePicker = useCallback(() => setPicking(false), []);
+    // One toast however many keys are held down.
+    const tooLong = useCallback(() => {
+        toast.error(`The code cannot be longer than ${limits.MAX_DOCUMENT.toLocaleString()} characters.`, { id: 'too-long' });
+    }, []);
     // The panel's own Hide button goes with the panel, so the keyboard is put
     // back on the button that opens it rather than left nowhere.
     const hideNotes = useCallback(() => {
@@ -506,6 +511,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 joinedAs={joinedAs}
                                 onLink={setLink}
                                 onUnsent={setUnsent}
+                                onTooLong={tooLong}
                                 language={language}
                                 apiRef={editorApiRef}
                                 onRun={handleRun}

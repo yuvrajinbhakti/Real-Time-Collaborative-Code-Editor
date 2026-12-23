@@ -89,8 +89,7 @@ async function hostSecret(req, res, roomId) {
  * The host secret, for a route that only the host of an interview that exists
  * may use. Otherwise the refusal has been sent and this returns null.
  */
-async function hostOnly(req, res, refusal) {
-  const { roomId } = req.params;
+async function hostOnly(req, res, refusal, roomId = req.params.roomId) {
   if (!(await interviews.find(roomId))) {
     res.status(404).json({ message: NO_INTERVIEW });
     return null;
@@ -240,4 +239,4 @@ function attach(app) {
   });
 }
 
-module.exports = { attach, readsOwnBody };
+module.exports = { attach, readsOwnBody, hostOnly };

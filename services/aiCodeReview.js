@@ -7,6 +7,13 @@
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const OPENAI_MODEL = 'gpt-4o-mini';
 
+/**
+ * How long a provider is given to answer one review. An answer that never
+ * comes would otherwise hold the interviewer's request, and a connection
+ * here, for as long as the provider liked.
+ */
+const REVIEW_TIMEOUT_MS = 45 * 1000;
+
 class AICodeReviewService {
   constructor() {
     this.openaiApiKey = process.env.OPENAI_API_KEY;
@@ -89,8 +96,7 @@ class AICodeReviewService {
       console.log('AI Code Analysis completed', {
         language,
         codeLength: code.length,
-        issuesFound: analysis.issues.length,
-        userId: options.userId
+        issuesFound: analysis.issues.length
       });
 
       return analysis;
@@ -155,6 +161,7 @@ Focus on providing actionable feedback that helps improve code quality.
   async callOpenAI(prompt) {
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
+      signal: AbortSignal.timeout(REVIEW_TIMEOUT_MS),
       headers: {
         'Authorization': `Bearer ${this.openaiApiKey}`,
         'Content-Type': 'application/json',
@@ -191,6 +198,7 @@ Focus on providing actionable feedback that helps improve code quality.
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.geminiModel)}:generateContent`;
     const response = await fetch(url, {
       method: 'POST',
+      signal: AbortSignal.timeout(REVIEW_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         // A header, not `?key=`: URLs are what proxies and error reports keep.

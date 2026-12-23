@@ -5,6 +5,8 @@ const path = require('path');
 const { Server } = require('socket.io');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
+const reviewRoutes = require('./review-routes');
+const hostCookie = require('./host-cookie');
 const interviews = require('./interviews');
 const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
@@ -12,7 +14,7 @@ const metrics = require('./services/metrics');
 metrics.init();
 
 /**
- * Connect Redis if it is configured, and return it — or null.
+ * Redis, if it is configured — or null.
  *
  * "Configured" means an explicit REDIS_URL or REDIS_HOST. Without one the
  * defaults point at localhost, and trying that on a host with no Redis produces
@@ -20,20 +22,22 @@ metrics.init();
  * shape of the MongoDB failure in the other repository: a hard-coded
  * 127.0.0.1 that could never work in production and logged a stack trace at
  * every start.
+ *
+ * Configured and not answering yet is still on. It used to be off for the life
+ * of the process: every interview anybody had saved was then "does not exist",
+ * and everything typed until the next restart was kept nowhere. The client
+ * goes on trying to connect by itself; until it does, a room or an interview
+ * that is not already in memory cannot be read, and says so.
  */
 async function connectStore() {
   if (!process.env.REDIS_URL && !process.env.REDIS_HOST) {
-    console.log('💾 Document persistence: off (set REDIS_URL or REDIS_HOST to enable)');
+    console.log('💾 Document persistence: off (set REDIS_URL or REDIS_HOST to enable). Interviews will not survive a restart.');
     return null;
   }
   try {
     const redisService = require('./services/redis');
     const connected = await redisService.connect();
-    if (!connected) {
-      console.log('💾 Document persistence: off (Redis did not connect)');
-      return null;
-    }
-    console.log('💾 Document persistence: on');
+    console.log(`💾 Document persistence: on${connected ? '' : ' (Redis is not answering yet; still trying)'}`);
     return redisService;
   } catch (error) {
     console.log(`💾 Document persistence: off (${error.message})`);
@@ -64,71 +68,33 @@ try {
   console.log('⚠️ Logger service not available, using console');
 }
 
-// In-memory storage for collaborative reviews (directly in server.js)
-const collaborativeReviews = new Map(); // reviewId -> review object
-const roomReviews = new Map();          // roomId -> array of reviewIds
-const reviewComments = new Map();       // reviewId -> array of comments
-
-// Helper functions for collaborative reviews
-function generateReviewId() {
-  return `review_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-}
-
-function generateCommentId() {
-  return `comment_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-}
-
 // Initialize services
 console.log('🤖 Initializing AI Code Review service...');
 aiCodeReviewService.initialize();
 
-// Setup periodic cleanup for AI Code Review service (every hour)
+// The review service keeps when each interview asked, to hold it to its
+// allowance. Hourly, what is old is let go. Not a reason to keep the process alive.
 setInterval(() => {
   try {
     aiCodeReviewService.cleanup();
-    // Also cleanup collaborative reviews
-    cleanupCollaborativeReviews();
   } catch (error) {
     console.error('AI Code Review cleanup failed:', error.message);
   }
-}, 60 * 60 * 1000); // 1 hour
+}, 60 * 60 * 1000).unref();
 
-function cleanupCollaborativeReviews() {
-  const now = Date.now();
-  const reviewMaxAge = 24 * 60 * 60 * 1000; // 24 hours
-  
-  for (const [reviewId, review] of collaborativeReviews.entries()) {
-    const reviewAge = now - new Date(review.created_at).getTime();
-    if (reviewAge > reviewMaxAge) {
-      // Remove from collaborative reviews
-      collaborativeReviews.delete(reviewId);
-      
-      // Remove from room reviews
-      if (roomReviews.has(review.roomId)) {
-        const roomReviewIds = roomReviews.get(review.roomId);
-        const updatedIds = roomReviewIds.filter(id => id !== reviewId);
-        if (updatedIds.length === 0) {
-          roomReviews.delete(review.roomId);
-        } else {
-          roomReviews.set(review.roomId, updatedIds);
-        }
-      }
-      
-      // Remove comments for this review
-      reviewComments.delete(reviewId);
-      
-      console.log('Cleaned up old review:', reviewId);
-    }
-  }
-  
-  console.log('Collaborative reviews cleanup completed', {
-    collaborativeReviewsCount: collaborativeReviews.size,
-    roomReviewsCount: roomReviews.size,
-    reviewCommentsCount: reviewComments.size
-  });
-}
-
-console.log('🧹 AI Code Review periodic cleanup scheduled (every hour)');
+/*
+ * Whose address a request is from.
+ *
+ * This runs behind its host's proxy, and without being told so Express reads
+ * the proxy's address as everybody's: every limit counted per address was one
+ * count shared by all visitors, so a hundred and twenty interviews an hour was
+ * the whole site's allowance and not one person's. Trusting one hop reads the
+ * address that proxy saw. More than there are is how a client gets to state
+ * its own address in a header, so the figure is the deployment's to raise
+ * (TRUST_PROXY) and never guessed upward here.
+ */
+const hops = Number(process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? 1 : 0));
+app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 0);
 
 // Middleware setup
 pagePolicies.attach(app);
@@ -137,12 +103,38 @@ app.use((req, res, next) => (interviewRoutes.readsOwnBody(req) ? next() : jsonBo
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 const server = http.createServer(app);
+/** Set once this process has been told to stop; see `stop`, at the end. */
+let stopping = false;
+/*
+ * Which pages may open a socket here.
+ *
+ * The page is served by this process, so in production the answer is this
+ * site and nothing else. It used to be any site at all, with cookies: `origin:
+ * true` answers every origin with its own name. And CORS is only asked about
+ * the polling transport; a WebSocket is not subject to it, so the same rule
+ * is applied to the handshake itself, whichever transport it is for.
+ *
+ * A request with no Origin is not from a page: it is the test harnesses, and
+ * anything else that is not a browser and so has no cookies to be tricked
+ * out of. ALLOWED_ORIGINS, comma-separated, is for a deployment whose pages
+ * really are served from somewhere else, and for the dev server on 3000.
+ */
+const otherOrigins = (process.env.ALLOWED_ORIGINS ?? (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3000'))
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+// And nobody once this process has been told to stop: a browser it has just
+// let go would otherwise come straight back, and type into rooms that have
+// been written for the last time.
+const mayConnect = ({ headers }) => !stopping && (hostCookie.fromThisSite(headers) || otherOrigins.includes(headers.origin));
+
 const io = new Server(server, {
-  cors: {
-    origin: process.env.NODE_ENV === 'production' ? true : ['http://localhost:3000', 'http://localhost:5000'],
-    methods: ['GET', 'POST'],
-    credentials: true
-  }
+  cors: { origin: otherOrigins, methods: ['GET', 'POST'], credentials: true },
+  allowRequest: (req, decide) => decide(null, mayConnect(req)),
+  // The largest message taken, half the default. The biggest things a
+  // browser sends are an edit as long as a document may be and a program's
+  // output, and either fits several times over whatever it is written in.
+  maxHttpBufferSize: 512 * 1024,
 });
 
 // Health check endpoints (required for Render deployment)
@@ -195,14 +187,14 @@ app.get('/health/detailed', (req, res) => {
     platform: process.platform,
     features: {
       aiCodeReview: aiCodeReviewService.getMetrics().isEnabled,
-      collaborativeReviews: collaborativeReviews.size,
-      activeRooms: roomReviews.size,
       realTimeCollaboration: true
     },
     // Operational transform state, per room. `history` is the number of
     // operations still rebaseable; it is the figure that decides how expensive a
     // late operation is, so it is worth being able to see it from outside.
-    documents: otRooms.stats()
+    // Without the rooms' names: this is answered to anybody, and an
+    // interview's address is all it takes to walk into one.
+    documents: otRooms.stats().map(({ roomId, ...figures }) => figures)
   });
 });
 
@@ -217,354 +209,12 @@ app.get('/api/status', (req, res) => {
     features: {
       aiCodeReview: aiMetrics.isEnabled,
       aiProvider: aiMetrics.provider || 'none',
-      isFree: aiMetrics.isFree || false,
-      collaborativeReviews: collaborativeReviews.size,
-      activeRooms: roomReviews.size,
-      totalComments: Array.from(reviewComments.values()).reduce((sum, comments) => sum + comments.length, 0)
+      isFree: aiMetrics.isFree || false
     }
   });
 });
 
-// AI Code Review Routes (implemented directly in server.js)
-
-// Create AI Review
-app.post('/api/ai-review/create', async (req, res) => {
-  try {
-    const { roomId, code, language, analysisTypes } = req.body;
-    const userId = req.ip; // Use IP as user identifier
-    
-    // Validate input
-    if (!code || code.trim().length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Code is required'
-      });
-    }
-
-    if (code.length > 50000) {
-      return res.status(400).json({
-        success: false,
-        message: 'Code too large. Maximum 50,000 characters allowed.'
-      });
-    }
-
-    // Analyze the code first
-    const analysis = await aiCodeReviewService.analyzeCode(code, language || 'javascript', { 
-      analysisTypes, 
-      userId 
-    });
-    
-    // Create review object
-    const reviewId = generateReviewId();
-    const review = {
-      id: reviewId,
-      roomId,
-      authorId: userId,
-      code,
-      language: language || 'javascript',
-      analysis,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      comments: []
-    };
-    
-    // Store the review
-    collaborativeReviews.set(reviewId, review);
-    
-    // Add to room reviews
-    if (!roomReviews.has(roomId)) {
-      roomReviews.set(roomId, []);
-    }
-    roomReviews.get(roomId).unshift(reviewId); // Add to beginning
-    
-    // Initialize comments array
-    reviewComments.set(reviewId, []);
-
-    // Emit real-time event to room members
-    io.to(roomId).emit('ai_review_created', {
-      reviewId: review.id,
-      authorId: userId,
-      summary: review.analysis.summary,
-      overallScore: review.analysis.overall_score,
-      issueCount: review.analysis.issues.length,
-      language: review.language,
-      created_at: review.created_at
-    });
-
-    console.log('Collaborative review created', {
-      reviewId,
-      roomId,
-      authorId: userId,
-      language: review.language,
-      issuesFound: analysis.issues.length
-    });
-
-    res.json({
-      success: true,
-      data: {
-        reviewId: review.id,
-        summary: review.analysis.summary,
-        overallScore: review.analysis.overall_score,
-        issueCount: review.analysis.issues.length,
-        analysis: review.analysis
-      }
-    });
-
-  } catch (error) {
-    console.error('AI review creation failed', error.message);
-
-    if (error.message.includes('Rate limit exceeded')) {
-      return res.status(429).json({
-        success: false,
-        message: error.message
-      });
-    }
-
-    if (error.message.includes('not enabled')) {
-      return res.status(503).json({
-        success: false,
-        message: 'AI Code Review service is currently unavailable'
-      });
-    }
-
-    res.status(500).json({
-      success: false,
-      message: 'Failed to create AI review'
-    });
-  }
-});
-
-// AI service status - MUST come before parameterized routes
-app.get('/api/ai-review/status', async (req, res) => {
-  try {
-    const metrics = aiCodeReviewService.getMetrics();
-
-    res.json({
-      success: true,
-      data: {
-        enabled: metrics.isEnabled,
-        provider: metrics.provider,
-        // Which model answers reviews. When they start failing, this is the
-        // first thing to compare against Google's list of retired models.
-        model: metrics.model,
-        isFree: metrics.isFree,
-        cacheSize: metrics.cacheSize,
-        activeUsers: metrics.rateLimitTrackers,
-        totalRequests: metrics.totalRequests,
-        collaborativeReviews: collaborativeReviews.size,
-        activeRooms: roomReviews.size,
-        totalComments: Array.from(reviewComments.values()).reduce((sum, comments) => sum + comments.length, 0)
-      }
-    });
-
-  } catch (error) {
-    console.error('Failed to get AI service status', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to get service status'
-    });
-  }
-});
-
-// Get specific review
-app.get('/api/ai-review/:reviewId', async (req, res) => {
-  try {
-    const { reviewId } = req.params;
-    const review = collaborativeReviews.get(reviewId);
-    
-    if (!review) {
-      return res.status(404).json({
-        success: false,
-        message: 'Review not found'
-      });
-    }
-    
-    // Get comments for this review
-    const comments = reviewComments.get(reviewId) || [];
-    
-    res.json({
-      success: true,
-      data: {
-        ...review,
-        comments
-      }
-    });
-
-  } catch (error) {
-    console.error('Failed to get AI review', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve review'
-    });
-  }
-});
-
-// Get room reviews
-app.get('/api/ai-review/room/:roomId', async (req, res) => {
-  try {
-    const { roomId } = req.params;
-    const limit = parseInt(req.query.limit) || 10;
-    
-    const reviewIds = roomReviews.get(roomId) || [];
-    const reviews = [];
-    
-    for (let i = 0; i < Math.min(reviewIds.length, limit); i++) {
-      const reviewId = reviewIds[i];
-      const review = collaborativeReviews.get(reviewId);
-      if (review) {
-        const comments = reviewComments.get(reviewId) || [];
-        reviews.push({
-          id: review.id,
-          authorId: review.authorId,
-          summary: review.analysis.summary,
-          overallScore: review.analysis.overall_score,
-          issueCount: review.analysis.issues.length,
-          language: review.language,
-          created_at: review.created_at,
-          commentCount: comments.length
-        });
-      }
-    }
-
-    res.json({
-      success: true,
-      data: reviews
-    });
-
-  } catch (error) {
-    console.error('Failed to get room reviews', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve room reviews'
-    });
-  }
-});
-
-// Add comment to review
-app.post('/api/ai-review/:reviewId/comment', async (req, res) => {
-  try {
-    const { reviewId } = req.params;
-    const { comment, lineNumber } = req.body;
-    const userId = req.ip;
-
-    if (!comment || comment.trim().length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Comment is required'
-      });
-    }
-
-    const review = collaborativeReviews.get(reviewId);
-    if (!review) {
-      return res.status(404).json({
-        success: false,
-        message: 'Review not found'
-      });
-    }
-    
-    const newComment = {
-      id: generateCommentId(),
-      reviewId,
-      userId,
-      comment: comment.trim(),
-      lineNumber,
-      timestamp: new Date().toISOString()
-    };
-    
-    // Add comment to review comments
-    if (!reviewComments.has(reviewId)) {
-      reviewComments.set(reviewId, []);
-    }
-    reviewComments.get(reviewId).push(newComment);
-    
-    // Update review timestamp
-    review.updated_at = new Date().toISOString();
-
-    // Emit real-time event to room members
-    io.to(review.roomId).emit('review_comment_added', {
-      reviewId,
-      comment: newComment,
-      authorId: userId
-    });
-
-    console.log('Comment added to review', {
-      reviewId,
-      commentId: newComment.id,
-      userId,
-      lineNumber
-    });
-
-    res.json({
-      success: true,
-      data: newComment
-    });
-
-  } catch (error) {
-    console.error('Failed to add review comment', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to add comment'
-    });
-  }
-});
-
-// Quick analysis
-app.post('/api/ai-review/analyze', async (req, res) => {
-  try {
-    const { code, language, analysisTypes } = req.body;
-    const userId = req.ip;
-
-    if (!code || code.trim().length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Code is required'
-      });
-    }
-
-    if (code.length > 10000) {
-      return res.status(400).json({
-        success: false,
-        message: 'Code too large for quick analysis. Maximum 10,000 characters allowed.'
-      });
-    }
-
-    const analysis = await aiCodeReviewService.analyzeCode(
-      code,
-      language || 'javascript',
-      { analysisTypes, userId }
-    );
-
-    res.json({
-      success: true,
-      data: analysis
-    });
-
-  } catch (error) {
-    console.error('AI quick analysis failed', error.message);
-
-    if (error.message.includes('Rate limit exceeded')) {
-      return res.status(429).json({
-        success: false,
-        message: error.message
-      });
-    }
-
-    if (error.message.includes('not enabled')) {
-      return res.status(503).json({
-        success: false,
-        message: 'AI Code Review service is currently unavailable'
-      });
-    }
-
-    res.status(500).json({
-      success: false,
-      message: 'Failed to analyze code'
-    });
-  }
-});
-
-// Status endpoint moved above to avoid route conflict
-
+reviewRoutes.attach(app, aiCodeReviewService);
 interviewRoutes.attach(app);
 
 // Serve static files from build directory
@@ -586,10 +236,10 @@ const PORT = process.env.PORT || 5000;
 // loaded asynchronously. The port opens only once it has, because a room
 // that accepts edits before it can order them is worse than one that is
 // briefly unavailable.
-// Redis is optional. If it is not configured — which is the case on the current
-// deployment — persistence stays off and everything else works exactly as
-// before. A store that cannot be reached must never be the reason two people
-// cannot type.
+// Redis is optional. If it is not configured, persistence stays off and
+// everything else works as before. A store that cannot be reached never stops
+// two people typing in a room that is open; it does stop a room being opened
+// cold, because opening it empty is how the saved one gets written over.
 connectStore()
   .then((redisStore) => {
     // The same optional store, for the same reason: with one, an interview
@@ -603,12 +253,66 @@ connectStore()
       console.log(`📡 Socket.IO server ready for connections`);
       console.log(`🌍 Environment: ${process.env.NODE_ENV || 'production'}`);
       console.log(`🤖 AI Code Review: ${aiCodeReviewService.getMetrics().isEnabled ? 'Enabled' : 'Disabled'}`);
-      console.log(`🏠 Collaborative reviews storage ready`);
   });
   })
   .catch((error) => {
     console.error('Failed to load ot-core; refusing to start:', error);
     process.exit(1);
   });
+
+/*
+ * Being stopped.
+ *
+ * A deploy stops this process with SIGTERM, and until now that was the end of
+ * it mid-sentence: a room is written to the store a couple of seconds after
+ * its last edit, so whatever was typed in those seconds, in every open room,
+ * was gone when the new process read the store. Now nobody new is let in,
+ * the sockets are closed, which sends each browser to reconnect to the
+ * process that replaces this one, and every room that has changed is written
+ * before this one goes.
+ */
+const STOP_PATIENCE_MS = 8000;
+
+async function stop(why, code = 0) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`🛑 ${why}: saving open rooms and stopping`);
+  // A store that does not answer is not a reason never to exit.
+  setTimeout(() => process.exit(code || 1), STOP_PATIENCE_MS).unref();
+  try {
+    // Sockets first, so that nothing typed arrives after the rooms are
+    // written. Not `io.close`, which also waits for every idle HTTP
+    // connection to go away, and on Node 18 they do not.
+    server.close();
+    io.disconnectSockets(true);
+  } catch (error) {
+    // Whatever went wrong letting people go, their rooms are still written.
+    console.error('Closing the connections did not go cleanly:', error.message);
+  }
+  try {
+    const saved = await otRooms.saveAll();
+    console.log(`💾 ${saved} open room(s) saved`);
+  } catch (error) {
+    console.error('Saving the open rooms did not go cleanly:', error.message);
+  } finally {
+    process.exit(code);
+  }
+}
+
+process.on('SIGTERM', () => stop('SIGTERM'));
+process.on('SIGINT', () => stop('SIGINT'));
+
+// A promise nobody was waiting on has failed. Node's answer is to end the
+// process, and every interview in it; one stray failure is not worth that.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason instanceof Error ? reason.stack : reason);
+});
+
+// After this the process cannot be trusted to carry on, so it does not: but
+// it saves what people have typed before it goes.
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught exception:', error.stack ?? error);
+  stop('uncaught exception', 1);
+});
 
 module.exports = app;

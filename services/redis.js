@@ -7,9 +7,8 @@ class RedisService {
     this.publisher = null;
     this.subscriber = null;
     this.client = null;
-    this.isConnected = false;
-    this.connectionAttempts = 0;
-    this.maxRetries = 5;
+    // null until the first connection has been made or has failed.
+    this.isConnected = null;
   }
 
   /**
@@ -48,66 +47,51 @@ class RedisService {
   }
 
   async connect() {
+    this.client = new Redis(...this.connectionArgs());
+
+    this.client.on('ready', () => {
+      logger.info(this.isConnected === null ? 'Redis client connected' : 'Redis is answering again');
+      this.isConnected = true;
+    });
+    // ioredis reconnects by itself, for as long as it takes, and says so
+    // with an error each time it fails. This used to answer every one of
+    // them by calling connect() again: three new clients each time, the old
+    // ones left open and still reconnecting on their own. Now it is said once
+    // when the connection goes, and once when it is back.
+    const lost = (error) => {
+      if (this.isConnected !== false) logger.error('Redis is not answering:', error?.message ?? 'connection closed');
+      this.isConnected = false;
+    };
+    this.client.on('error', lost);
+    this.client.on('close', lost);
+
     try {
-      this.client = new Redis(...this.connectionArgs());
-      this.publisher = new Redis(...this.connectionArgs());
-      this.subscriber = new Redis(...this.connectionArgs());
-
-      // Connection event handlers
-      this.client.on('connect', () => {
-        logger.info('Redis client connected');
-        this.isConnected = true;
-        this.connectionAttempts = 0;
-      });
-
-      this.client.on('error', (error) => {
-        logger.error('Redis client error:', error);
-        this.handleConnectionError();
-      });
-
-      this.publisher.on('error', (error) => {
-        logger.error('Redis publisher error:', error);
-      });
-
-      this.subscriber.on('error', (error) => {
-        logger.error('Redis subscriber error:', error);
-      });
-
-      // Connect all clients
-      await Promise.all([
-        this.client.connect(),
-        this.publisher.connect(),
-        this.subscriber.connect()
-      ]);
-
+      await this.client.connect();
       logger.info('Redis service initialized successfully');
       return true;
-    } catch (error) {
-      logger.error('Failed to connect to Redis:', error);
-      this.handleConnectionError();
+    } catch {
+      // Not given up on: the client goes on trying, and `isConnected` says
+      // when it has got through.
       return false;
     }
   }
 
-  async handleConnectionError() {
-    this.isConnected = false;
-    this.connectionAttempts++;
-
-    if (this.connectionAttempts <= this.maxRetries) {
-      const delay = Math.pow(2, this.connectionAttempts) * 1000; // Exponential backoff
-      logger.warn(`Retrying Redis connection in ${delay}ms (attempt ${this.connectionAttempts}/${this.maxRetries})`);
-      
-      setTimeout(() => {
-        this.connect();
-      }, delay);
-    } else {
-      logger.error('Max Redis connection retries exceeded');
+  /**
+   * A connection of its own for publishing or for subscribing, made when it is
+   * first wanted. Nothing the server runs wants either, and each used to be
+   * opened at the start and kept reconnecting through an outage for nobody.
+   */
+  another(name) {
+    if (!this[name]) {
+      this[name] = new Redis(...this.connectionArgs());
+      this[name].on('error', (error) => logger.error(`Redis ${name} error:`, error.message));
     }
+    return this[name];
   }
 
   // Pub/Sub methods for room-based messaging
   async publishToRoom(roomId, event, data) {
-    if (!this.isConnected || !this.publisher) {
+    if (!this.isConnected) {
       logger.warn('Redis not connected, skipping publish');
       return false;
     }
@@ -120,7 +104,7 @@ class RedisService {
         roomId
       });
 
-      await this.publisher.publish(`room:${roomId}`, message);
+      await this.another('publisher').publish(`room:${roomId}`, message);
       logger.debug(`Published to room:${roomId}`, { event, data });
       return true;
     } catch (error) {
@@ -130,13 +114,13 @@ class RedisService {
   }
 
   async subscribeToRoom(roomId, callback) {
-    if (!this.isConnected || !this.subscriber) {
+    if (!this.isConnected) {
       logger.warn('Redis not connected, cannot subscribe');
       return false;
     }
 
     try {
-      await this.subscriber.subscribe(`room:${roomId}`);
+      await this.another('subscriber').subscribe(`room:${roomId}`);
       
       this.subscriber.on('message', (channel, message) => {
         if (channel === `room:${roomId}`) {
@@ -275,16 +259,17 @@ class RedisService {
     }
   }
 
-  // Get value
-  async get(key) {
-    if (!this.client) return null;
-    
-    try {
-      return await this.client.get(key);
-    } catch (error) {
-      logger.error('Redis get failed:', error);
-      return null;
-    }
+  /**
+   * The value at a key, or null when there is none, and an error when Redis
+   * could not be asked.
+   *
+   * There was a `get` that answered null for all three, and it is how a
+   * room that could not be read came to be opened empty and then saved over
+   * what was there.
+   */
+  async read(key) {
+    if (!this.client) throw new Error('Redis is not set up');
+    return this.client.get(key);
   }
 
   // Add to list
@@ -322,7 +307,6 @@ class RedisService {
       
       return {
         connected: this.isConnected,
-        connectionAttempts: this.connectionAttempts,
         info,
         memory
       };

@@ -50,6 +50,7 @@ let Server = null;
 let loading = null;
 const store = require('./ot-store');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
+const { MAX_DOCUMENT } = require('./src/limits');
 
 function init(redisService = null, { lingerMs: linger } = {}) {
   store.use(redisService);
@@ -260,6 +261,13 @@ function operation(roomId, socketId, message) {
     // the server carries on.
     return { error: `room ${roomId} has not been opened; sync first` };
   }
+  // Checked here because nothing else will: the library orders edits and has
+  // no opinion on how much text there should be. Measured before rebasing,
+  // which moves an insertion and never lengthens it.
+  const adding = message?.op?.type === 'insert' ? message.op.content : '';
+  if (typeof adding === 'string' && it.server.document.length + adding.length > MAX_DOCUMENT) {
+    return { error: 'the document is as long as it may be' };
+  }
   try {
     const { ack, broadcast } = it.server.receive(socketId, message);
 
@@ -275,7 +283,10 @@ function operation(roomId, socketId, message) {
     // or an edit cancelled by a concurrent delete produces no broadcast and no
     // new revision, and saving on those would turn an idle room full of
     // reconnecting clients into a steady write load.
-    if (broadcast) scheduleSave(roomId, it);
+    if (broadcast) {
+      it.dirty = true;
+      scheduleSave(roomId, it);
+    }
 
     return { ack, broadcast };
   } catch (error) {
@@ -390,9 +401,9 @@ function leave(roomId, socketId) {
   // again and gave it another ten minutes.
   if (!it.sockets.delete(socketId) || it.sockets.size > 0) return;
 
-  // Last one out saves the document. The save is awaited nowhere and its
-  // failure is not an error: persistence is a bonus, not a precondition for
-  // having been able to edit.
+  // Last one out saves the document, if it has changed since it was last
+  // written. The save is awaited nowhere and its failure is not an error:
+  // persistence is a bonus, not a precondition for having been able to edit.
   flushSave(roomId, it);
   if (it.saveTimer) clearTimeout(it.saveTimer);
   it.saveTimer = null;
@@ -427,34 +438,45 @@ function scheduleSave(roomId, it) {
     it.saveTimer = null;
     flushSave(roomId, it);
   }, SAVE_DEBOUNCE_MS);
-  // Do not hold the process open for a pending save. On a shutdown the room is
-  // flushed by `leave` or lost, and either is better than a server that will not
-  // exit.
+  // Do not hold the process open for a pending save. A process told to stop
+  // writes its rooms with `saveAll`; one that is killed loses these seconds,
+  // which is better than a server that will not exit.
   it.saveTimer.unref?.();
 }
 
+/** Writes to the store that have not come back yet. */
+const writing = new Set();
+
+/** Write a room, if it has changed since it was last written. Nothing waits on this but `saveAll`. */
 function flushSave(roomId, it) {
-  if (!store.enabled) return;
+  if (!store.enabled || !it.dirty) return;
+  it.dirty = false;
   const { document, revision } = it.server.snapshot();
-  store.save(roomId, { document, revision });
+  const written = store
+    .save(roomId, { document, revision })
+    .then((kept) => {
+      // Still owed, then: the next edit, the last person leaving or a stop tries again.
+      if (!kept) it.dirty = true;
+      return kept;
+    })
+    .finally(() => writing.delete(written));
+  writing.add(written);
 }
 
 /**
- * Write every open room to the store now, and resolve with how many were.
+ * Write every open room that has changed since it was last written, now, and
+ * resolve with how many were.
  *
  * For a process that has been told to stop: a room is otherwise written a
  * couple of seconds after its last edit, and those seconds are what a deploy
  * used to cost everybody who was typing.
  */
 async function saveAll() {
-  if (!store.enabled) return 0;
-  const written = await Promise.all(
-    [...rooms.entries()].map(([roomId, it]) => {
-      const { document, revision } = it.server.snapshot();
-      return store.save(roomId, { document, revision });
-    })
-  );
-  return written.filter(Boolean).length;
+  for (const [roomId, it] of rooms) flushSave(roomId, it);
+  // Those, and any already on their way: a room whose last person has just
+  // been disconnected began its write as they went.
+  const kept = await Promise.all(writing);
+  return kept.filter(Boolean).length;
 }
 
 /** The current text, for the features that want a document rather than edits. */

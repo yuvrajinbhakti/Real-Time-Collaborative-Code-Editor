@@ -17,6 +17,9 @@ import { connect as connectTo, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import limits from '../src/limits.js';
+
+const { MAX_DOCUMENT } = limits;
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const SERVER = process.argv[2] ?? 'server.js';
@@ -483,6 +486,15 @@ try {
     check('Java disables Run and says why', await host.evaluate(`__button('Run').disabled && document.querySelector('.iv-outputNote').textContent.includes('Java cannot be run')`));
     check('guest Run is disabled too', await guest.until(`__button('Run').disabled`, 'guest run disabled', 3000).catch(() => false));
 
+    // --- more code than a room may hold
+    const before = await host.evaluate('__code()');
+    await host.evaluate(`__type('x'.repeat(${MAX_DOCUMENT + 1}))`);
+    check('what would make the code too long is not put in, and the page says why', (await host.evaluate('__code()')) === before && await host.until(`document.body.textContent.includes('cannot be longer than')`, 'the too-long message', 3000).catch(() => false));
+    await host.evaluate(`__type('y'.repeat(${MAX_DOCUMENT}))`);
+    check('as much as a room may hold is taken, and reaches the other person', (await guest.until(`__code().length === ${MAX_DOCUMENT} && __count('y') === ${MAX_DOCUMENT}`, 'the full room on the guest', 5000).catch(() => false)) === true && (await host.evaluate('__standing()')) === (await guest.evaluate('__standing()')));
+    await host.evaluate(`__type(${JSON.stringify(before)})`);
+    await guest.until(`__code() === ${JSON.stringify(before)}`, 'the code to be put back');
+
     // --- no such interview
     const stranger = await person('stranger');
     await stranger.goto(`${BASE}/interview/not-a-real-interview`);
@@ -566,10 +578,11 @@ try {
     const summary = await host.evaluate(`document.querySelector('.iv-replaySummary').textContent`);
     const listed = await host.evaluate(`[...document.querySelectorAll('.iv-replayItem')].map((b) => b.textContent)`);
     check('the summary counts the paste and the time away', /\b1 paste\b/.test(summary) && /\b1 time away\b/.test(summary), summary);
-    // Four times this script put a program into the host's editor in one go, and those are listed.
+    // Five times this script put text into the host's editor in one go (four programs and a room's
+    // worth of one letter), and those are listed.
     // The seven starters the page swapped in for a language or a question are not.
     const blocks = listed.filter((line) => line.includes('arrived at once'));
-    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b4 blocks of text at once\b/.test(summary) && blocks.length === 4 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
+    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b5 blocks of text at once\b/.test(summary) && blocks.length === 5 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
     check('the paste is listed with who and how much', listed.some((line) => line.includes('Arjun pasted 120 characters')), listed.filter((line) => line.includes('paste')).join(' | '));
     check('the time away is listed with how long', listed.some((line) => /Arjun was away from the page for [12] s/.test(line)), listed.filter((line) => line.includes('away')).join(' | '));
     check('so is who came and went, what was run and what was asked', ['Priya joined', 'Arjun joined', 'Priya left the room', 'ran the code', 'set the question', 'switched to Python'].every((part) => listed.some((line) => line.includes(part))), listed.join(' | ').slice(0, 600));

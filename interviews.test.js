@@ -4,31 +4,20 @@
  *
  * Run with `npm run test:server`. No Redis: the store is a Map with the two
  * methods this module uses, which is enough to check that a restarted process
- * finds what the previous one wrote.
+ * finds what the previous one wrote, and what happens while it cannot be read.
  */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const notes = require('./notes');
+const { fakeStore } = require('./fake-store');
 
 const MODULE = require.resolve('./interviews');
 
 function fresh() {
   delete require.cache[MODULE];
   return require('./interviews');
-}
-
-function fakeStore() {
-  const data = new Map();
-  return {
-    data,
-    get: async (key) => data.get(key) ?? null,
-    setWithExpiration: async (key, value) => {
-      data.set(key, value);
-      return true;
-    },
-  };
 }
 
 const MINUTE = 60 * 1000;
@@ -101,13 +90,13 @@ test('the language changes only to one on the list', async () => {
   assert.equal(await interviews.languageOf(roomId), 'python');
 });
 
-test('a room joined without being created still has a language, but is not an interview', async () => {
+test('a room nobody created is not an interview, and nothing is kept for it', async () => {
   const interviews = fresh();
   const roomId = 'e2e-anything';
 
   assert.equal(await interviews.languageOf(roomId), 'javascript');
-  assert.equal(await interviews.setLanguage(roomId, 'go'), true);
-  assert.equal(await interviews.languageOf(roomId), 'go');
+  assert.equal(await interviews.setLanguage(roomId, 'go'), false);
+  assert.equal(await interviews.languageOf(roomId), 'javascript');
   assert.equal(await interviews.find(roomId), null);
 });
 
@@ -121,6 +110,28 @@ test('with a store, a restarted process finds the interview, its language and it
   const after = fresh();
   after.use(store);
   assert.deepEqual(await after.find(roomId), { roomId, language: 'python' });
+  assert.equal(await after.isHost(roomId, hostSecret), true);
+});
+
+test('an interview that cannot be looked up is not called missing, and is found once it can be', async () => {
+  const store = fakeStore();
+  const before = fresh();
+  before.use(store);
+  const { roomId, hostSecret } = await before.create();
+
+  const after = fresh();
+  after.use(store);
+  store.down = true;
+  await assert.rejects(after.find(roomId), /not answering/);
+  await assert.rejects(after.isHost(roomId, hostSecret), /not answering/);
+  // Three at once share one read, and each is told.
+  const readsBefore = store.reads;
+  const asked = await Promise.allSettled([after.find(roomId), after.languageOf(roomId), after.questionOf(roomId)]);
+  assert.deepEqual(asked.map((answer) => answer.status), ['rejected', 'rejected', 'rejected']);
+  assert.equal(store.reads - readsBefore, 1);
+
+  store.down = false;
+  assert.deepEqual(await after.find(roomId), { roomId, language: 'javascript' });
   assert.equal(await after.isHost(roomId, hostSecret), true);
 });
 

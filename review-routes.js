@@ -1,0 +1,96 @@
+/**
+ * The interviewer's AI review of the code in the room.
+ *
+ * One route. There were six, written for a feature in which everybody in a
+ * room shared reviews and commented on them, and the page only ever called
+ * this one. The other five answered anybody: any review by its id, every
+ * review of a room by the room's id, and a comment or a "review created" that
+ * the server then announced to that room. None of them asked who was calling,
+ * so the code under review in one interview could be read from outside it.
+ * They are gone, and with them the copy of every reviewed file the server
+ * kept for a day.
+ *
+ * What is left is the interviewer's alone, as the button for it is: a
+ * candidate is being assessed on this code, and a review of it is not theirs
+ * to ask for. The server asks the cookie, whatever the page showed.
+ */
+
+const rateLimit = require('express-rate-limit');
+const interviews = require('./interviews');
+const hostCookie = require('./host-cookie');
+const { hostOnly } = require('./interview-routes');
+const { MAX_REVIEWED_CODE } = require('./src/limits');
+const { DEFAULT_LANGUAGE } = require('./src/languages');
+
+/** What a review can be asked to look for. Anything else asked for is left out. */
+const ANALYSIS_TYPES = ['bugs', 'security', 'performance', 'style', 'maintainability'];
+
+// Each review is a call to somebody else's model, on this deployment's key.
+// The service has a limit of its own, per interview; this one is per address,
+// so that one address with many interviews is held to it as well.
+const asking = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many reviews asked for. Try again shortly.' },
+});
+
+const refuse = (res, status, message) => res.status(status).json({ success: false, message });
+
+function attach(app, reviewer) {
+  app.post('/api/ai-review/create', asking, async (req, res) => {
+    try {
+      const { roomId, code, language, analysisTypes } = req.body ?? {};
+
+      // Before anything in the body is acted on. The cookie is SameSite=Strict
+      // already; this is the same rule for a browser that does not apply it.
+      if (!hostCookie.fromThisSite(req.headers)) {
+        refuse(res, 403, 'Only the interviewer can ask for a review.');
+        return;
+      }
+      if (!(await hostOnly(req, res, 'Only the interviewer can ask for a review.', roomId))) return;
+
+      if (typeof code !== 'string') {
+        refuse(res, 400, 'Code is required');
+        return;
+      }
+      if (code.length > MAX_REVIEWED_CODE) {
+        refuse(res, 400, `Code too large. Maximum ${MAX_REVIEWED_CODE.toLocaleString('en')} characters allowed.`);
+        return;
+      }
+      if (code.trim().length === 0) {
+        refuse(res, 400, 'Code is required');
+        return;
+      }
+
+      const wanted = Array.isArray(analysisTypes) ? ANALYSIS_TYPES.filter((type) => analysisTypes.includes(type)) : [];
+      const analysis = await reviewer.analyzeCode(code, interviews.isLanguage(language) ? language : DEFAULT_LANGUAGE, {
+        analysisTypes: wanted.length > 0 ? wanted : ANALYSIS_TYPES,
+        // Whose allowance this comes out of: the interview's.
+        userId: roomId,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, data: { analysis } });
+    } catch (error) {
+      console.error('[review] failed:', error.message);
+      if (error.message.includes('Rate limit exceeded')) {
+        refuse(res, 429, 'Too many reviews asked for. Try again shortly.');
+      } else if (error.message.includes('not enabled')) {
+        refuse(res, 503, 'AI Code Review service is currently unavailable');
+      } else {
+        refuse(res, 500, 'Failed to create AI review');
+      }
+    }
+  });
+
+  // Which model answers. When reviews start failing, this is the first thing
+  // to compare against the provider's list of retired models.
+  app.get('/api/ai-review/status', (req, res) => {
+    const { isEnabled, provider, model } = reviewer.getMetrics();
+    res.json({ success: true, data: { enabled: isEnabled, provider, model } });
+  });
+}
+
+module.exports = { attach };

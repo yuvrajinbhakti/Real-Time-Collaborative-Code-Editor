@@ -26,14 +26,18 @@
  *
  * ## Persistence
  *
- * The same arrangement as `ot-store.js`: optional, never the reason something
- * fails, and a damaged record is treated as an absent one. Without a store an
- * interview lasts as long as the process does.
+ * The same arrangement as `ot-store.js`: optional, a failed write is logged
+ * and forgotten, and a damaged record is treated as an absent one. Without a
+ * store an interview lasts as long as the process does.
+ *
+ * A store that cannot be read is the exception, and it throws. "There is no
+ * such interview" is told to a person as final: the page says the link has
+ * expired and stops trying. An outage is not that, and whoever asked has to be
+ * able to say "try again" instead.
  */
 
 const crypto = require('crypto');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
-const { MAX_ROOM_ID } = require('./src/limits');
 const questions = require('./questions');
 const notes = require('./notes');
 // An interview is kept for as long as its document is.
@@ -65,7 +69,7 @@ const CREATED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * @typedef {object} Entry
- * @property {Buffer|null} hostHash   null for a room that was joined without being created
+ * @property {Buffer} hostHash        SHA-256 of the secret its creator's browser holds
  * @property {number} hostSeenAt
  * @property {number} seenWrittenAt
  * @property {number} touchedAt
@@ -81,10 +85,8 @@ const entries = new Map();
 const loading = new Map();
 let store = null;
 
-/** @returns {Entry} a room nobody has created, unless `fields` says otherwise */
-const newEntry = (now, fields = {}) => ({
-  hostHash: null,
-  hostSeenAt: 0,
+/** @returns {Entry} an interview as it starts, with `fields` in place of what they name */
+const newEntry = (now, fields) => ({
   seenWrittenAt: 0,
   touchedAt: now,
   language: DEFAULT_LANGUAGE,
@@ -105,7 +107,7 @@ const lapsed = (entry, now) => now - entry.hostSeenAt > HOST_IDLE_MS;
 const isLanguage = (value) => typeof value === 'string' && Object.hasOwn(LANGUAGES, value);
 
 async function save(roomId, entry) {
-  if (!store || !entry.hostHash) return;
+  if (!store) return;
   try {
     await store.setWithExpiration(
       KEY(roomId),
@@ -124,10 +126,13 @@ async function save(roomId, entry) {
   }
 }
 
+/** The interview kept under this id, or null. Throws when the store could not be asked. */
 async function load(roomId) {
   if (!store) return null;
+  const kept = await store.read(KEY(roomId));
+  if (!kept) return null;
   try {
-    const parsed = JSON.parse(await store.get(KEY(roomId)));
+    const parsed = JSON.parse(kept);
     if (typeof parsed?.hostHash !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.hostHash)) return null;
     if (!Number.isFinite(parsed.hostSeenAt) || !isLanguage(parsed.language)) return null;
     return newEntry(Date.now(), {
@@ -154,45 +159,24 @@ async function created(roomId) {
     if (!loading.has(roomId)) {
       loading.set(
         roomId,
-        load(roomId).then((loaded) => {
-          loading.delete(roomId);
-          // Re-check: an await happened, and somebody may have made one.
-          if (loaded && !entries.has(roomId)) entries.set(roomId, loaded);
-        })
+        load(roomId)
+          .then((loaded) => {
+            // Re-check: an await happened, and somebody may have made one.
+            if (loaded && !entries.has(roomId)) entries.set(roomId, loaded);
+          })
+          // However it ended, so that a read that failed is made again.
+          .finally(() => loading.delete(roomId))
       );
     }
     await loading.get(roomId);
   }
-  const held = entries.get(roomId);
-  return held?.hostHash ? held : null;
+  return entries.get(roomId) ?? null;
 }
 
 /** Whether one more entry fits, after dropping what has expired if it does not. */
 function hasRoom(now) {
   if (entries.size >= MAX_IN_MEMORY) sweep(now);
   return entries.size < MAX_IN_MEMORY;
-}
-
-/**
- * The entry for any room, created interview or not.
- *
- * The socket layer lets anything join any room id, which is what the
- * convergence and chaos harnesses do. Those rooms still need somewhere to keep
- * a language, so they get an entry with no host. `find` does not report them.
- */
-async function entryFor(roomId) {
-  const interview = await created(roomId);
-  if (interview) return interview;
-
-  const held = entries.get(roomId);
-  if (held) return held;
-  if (typeof roomId !== 'string' || roomId.length === 0 || roomId.length > MAX_ROOM_ID) return null;
-  const now = Date.now();
-  if (!hasRoom(now)) return null;
-
-  const open = newEntry(now);
-  entries.set(roomId, open);
-  return open;
 }
 
 /** Drop everything untouched for longer than the store would have kept it. */
@@ -254,17 +238,17 @@ async function isHost(roomId, secret, now = Date.now()) {
  */
 function hostIsLive(roomId, now = Date.now()) {
   const entry = entries.get(roomId);
-  return Boolean(entry?.hostHash) && !lapsed(entry, now);
+  return Boolean(entry) && !lapsed(entry, now);
 }
 
 async function languageOf(roomId) {
-  return (await entryFor(roomId))?.language ?? DEFAULT_LANGUAGE;
+  return (await created(roomId))?.language ?? DEFAULT_LANGUAGE;
 }
 
-/** @returns {Promise<boolean>} whether the language was one on the list */
+/** @returns {Promise<boolean>} whether it was kept: a language on the list, for an interview somebody created */
 async function setLanguage(roomId, language) {
   if (!isLanguage(language)) return false;
-  const entry = await entryFor(roomId);
+  const entry = await created(roomId);
   if (!entry) return false;
   entry.language = language;
   entry.touchedAt = Date.now();
@@ -273,7 +257,7 @@ async function setLanguage(roomId, language) {
 }
 
 async function lastRunOf(roomId) {
-  return (await entryFor(roomId))?.lastRun ?? null;
+  return (await created(roomId))?.lastRun ?? null;
 }
 
 /** The question the room has been put, as a browser is sent it, or null. */
@@ -326,7 +310,7 @@ async function keepSealedNotes(roomId, sealed) {
 }
 
 async function rememberRun(roomId, run) {
-  const entry = await entryFor(roomId);
+  const entry = await created(roomId);
   if (entry) entry.lastRun = run;
 }
 

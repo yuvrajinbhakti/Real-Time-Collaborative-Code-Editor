@@ -9,14 +9,16 @@ import 'codemirror/mode/go/go';
 import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
 import { Client } from 'ot-core/client';
-import { applyOperation, collaborate } from 'ot-core/codemirror5';
+import { applyOperation, collaborate, REMOTE_ORIGIN } from 'ot-core/codemirror5';
 import { Presence, track } from 'ot-core/presence';
 import { attachHistory } from 'ot-core/undo';
 import ACTIONS from '../Actions';
 import languages from '../languages';
+import limits from '../limits';
 import './remote-cursors.css';
 
 const { LANGUAGES } = languages;
+const { MAX_DOCUMENT } = limits;
 
 /**
  * The editor, now sending edits instead of documents.
@@ -73,8 +75,11 @@ const RETRY_CAP_MS = 15000;
  * `onUnsent` is handed the text this editor held when the room's text had to
  * be taken whole from the server and the two were not the same: something
  * typed here did not get there.
+ *
+ * `onTooLong` is called when something typed or pasted was not put in,
+ * because the code would have been longer than a room's may be.
  */
-const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChange, onRecent, onLink, onUnsent }) => {
+const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChange, onRecent, onLink, onUnsent, onTooLong }) => {
     const editorRef = useRef(null);
     const markersRef = useRef([]);
     const linkRef = useRef(null);
@@ -82,7 +87,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
     const liveRef = useRef(false);
     // The newest of each, for code that is set up once.
     const told = useRef({});
-    told.current = { onRun, onCodeChange, onRecent, onLink, onUnsent };
+    told.current = { onRun, onCodeChange, onRecent, onLink, onUnsent, onTooLong };
 
     // The editor itself, created once.
     useEffect(() => {
@@ -189,7 +194,37 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
         let cancelled = false;
 
         const say = (state) => told.current.onLink?.(state);
-        const changed = () => told.current.onCodeChange?.(cm.getValue());
+        // How long the text is, kept as it changes: the editor has no cheap
+        // way to say, and it is wanted before every edit.
+        let length = cm.getValue().length;
+        const changed = () => {
+            const text = cm.getValue();
+            length = text.length;
+            told.current.onCodeChange?.(text);
+        };
+
+        // The server refuses an edit that would make the code longer than a
+        // room's may be, and a refused edit means taking the room's text
+        // again. Better not to make it: what would not fit is not put in, and
+        // the page says why. Only what this person does is stopped here; an
+        // edit from the room has been through the same check there.
+        const fits = (instance, change) => {
+            const added = change.text.reduce((sum, line) => sum + line.length, change.text.length - 1);
+            const removed = cm.indexFromPos(change.to) - cm.indexFromPos(change.from);
+            const mine = change.origin !== 'setValue' && change.origin !== REMOTE_ORIGIN;
+            // Only what makes the code longer: somebody over the limit some
+            // other way has to be able to delete.
+            if (mine && added > removed && length + added - removed > MAX_DOCUMENT) {
+                change.cancel();
+                told.current.onTooLong?.();
+                return;
+            }
+            // Counted here as well as in `changed`, which is told once for
+            // however many changes arrive together: a paste at several
+            // cursors is that many, each measured against the one before.
+            length += added - removed;
+        };
+        cm.on('beforeChange', fits);
 
         const hold = () => {
             live = false;
@@ -515,6 +550,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             socket.off('disconnect', offline);
             cm.off('cursorActivity', report);
             cm.off('changes', onLocalChange);
+            cm.off('beforeChange', fits);
             // Said now rather than dropped: the paste happened.
             if (pasteTimer !== null) {
                 clearTimeout(pasteTimer);

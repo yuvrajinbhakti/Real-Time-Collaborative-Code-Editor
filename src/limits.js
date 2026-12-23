@@ -17,7 +17,21 @@
  *
  * MAX_NOTES is what an interviewer can write about one candidate: several
  * pages, and small enough to send whole each time it is saved.
+ *
+ * MAX_REVIEWED_CODE is how much code one AI review is sent: every character
+ * is paid for, by whoever's key the deployment runs on. As much as a room
+ * holds, so that whatever is in the editor can be reviewed.
+ *
+ * MAX_DOCUMENT is how long the code in a room may be, in the units a string
+ * is measured in. Over a thousand lines: far more than an interview produces,
+ * and little enough to send whole. With no limit the room's text was
+ * whatever anybody chose to paste, held in memory and sent to each arrival.
+ * It is also the most one edit can add, and that is why it is no higher: the
+ * library applies an insertion as one argument per character, which Node
+ * gives up on a little past 100,000 and Safari at 65,536.
  */
+const MAX_DOCUMENT = 50000;
+
 module.exports = {
     MAX_ROOM_ID: 128,
     MAX_NAME: 40,
@@ -26,4 +40,6 @@ module.exports = {
     MAX_QUESTION_TITLE: 120,
     MAX_QUESTION_PROMPT: 8000,
     MAX_NOTES: 10000,
+    MAX_REVIEWED_CODE: MAX_DOCUMENT,
+    MAX_DOCUMENT,
 };

@@ -62,6 +62,19 @@ own edits.
 
 Documents persist to Redis, so a room survives a restart instead of evaporating.
 
+### When the connection drops
+
+The page says how it stands with the room, and the editor is read-only while it
+is not connected, so nothing is typed into a file nobody else will see. Coming
+back, the editor asks the server for the edits it missed and rebases what it
+had not had acknowledged over them; if the server cannot answer that, it sends
+the room's text whole, and whatever the editor held that differs is offered
+back to the person who typed it. A room is kept in memory for ten minutes
+after the last person leaves it, so one person's network dropping does not
+empty their file. If the server no longer has the interview at all, which is
+what a restart without Redis means, the page says so and keeps the code on
+screen to copy.
+
 ### Verify it yourself
 
 The convergence property is exported from the library, so you do not have to
@@ -134,8 +147,9 @@ else.
   interviewer's cookie can read a recording.
 
 ```bash
-npm run test:server    # roles, language, questions, notes, recording and run relay, against a real socket server
-npm run test:browser   # two people in one interview in a headless Chromium (after `npm run build`)
+npm run test:server    # roles, language, questions, notes, recording, reviews, limits and run relay, against a real socket server;
+                       # and the server stopped and restarted beside a real Redis, where `redis-server` is installed
+npm run test:browser   # people in one interview in a headless Chromium, through a dropped network and a restart (after `npm run build`)
 ```
 
 ## AI code review
@@ -145,18 +159,17 @@ by Google Gemini (free tier) or OpenAI.
 
 ```bash
 curl https://real-time-code-editor-codebuddy.onrender.com/api/ai-review/status
-# {"success":true,"data":{"enabled":true,"provider":"gemini","isFree":true,...}}
+# {"success":true,"data":{"enabled":true,"provider":"gemini","model":"..."}}
 ```
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/ai-review/analyze` | One-off analysis, no room |
-| `POST /api/ai-review/create` | Start a collaborative review in a room |
-| `GET /api/ai-review/room/:roomId` | Reviews for a room |
-| `POST /api/ai-review/:reviewId/comment` | Comment on a finding |
-| `GET /api/ai-review/status` | Provider, cache size, request counts |
+| `POST /api/ai-review/create` | A review of the code sent, for the interviewer of the interview named |
+| `GET /api/ai-review/status` | Whether reviews are on, and which provider and model answer |
 
-Responses are cached and rate-limited per user.
+Only the interviewer's cookie gets a review. Nothing reviewed is kept beyond a
+cache of answers, and nothing about a review is sent to the room. Responses
+are rate-limited per interview and per address.
 
 ## Metrics
 
@@ -186,8 +199,17 @@ npm install
 npm start          # builds the client, then serves on :5000
 ```
 
-Redis is optional. Without it, documents live only as long as the room does —
-which is the behaviour this had before persistence was added.
+Redis is optional. Without it an interview and its code last until the server
+restarts, and on a host that sleeps when idle that is not long. With it, a room
+that cannot be read from Redis is not opened empty: the page says it cannot
+reach the room and tries again, so an outage is never saved over the code. A
+Redis that is down when the server starts is used as soon as it is up. When
+the server is told to stop, as a deploy does, every open room is written before
+it goes, so a restart does not cost the last seconds of typing.
+
+The code in a room can be 50,000 characters, and what would take it past that
+is not put in. One connection can make only so many edits, cursor moves and
+requests for the text a second; past that it is told to slow down.
 
 ```bash
 # .env
@@ -195,6 +217,8 @@ REDIS_URL=redis://localhost:6379      # optional; enables document persistence
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
 GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
 OPENAI_API_KEY=...                    # optional alternative to Gemini
+TRUST_PROXY=1                         # optional; proxies in front of the server (default 1 in production, 0 otherwise)
+ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may connect. Its own pages always may.
 PORT=5000
 ```
 

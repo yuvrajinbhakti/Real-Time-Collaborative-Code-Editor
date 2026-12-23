@@ -19,7 +19,7 @@ const { io: connect } = require('socket.io-client');
 
 const ACTIONS = require('./src/Actions');
 const { LANGUAGES } = require('./src/languages');
-const { MAX_QUESTION_PROMPT, MAX_NOTES } = require('./src/limits');
+const { MAX_QUESTION_PROMPT, MAX_NOTES, MAX_DOCUMENT } = require('./src/limits');
 const interviews = require('./interviews');
 const notes = require('./notes');
 const questions = require('./questions');
@@ -28,6 +28,7 @@ const interviewRoutes = require('./interview-routes');
 const otRooms = require('./ot-rooms');
 const recording = require('./recording');
 const { replayOf, markersOf } = require('./src/replay');
+const { fakeStore } = require('./fake-store');
 
 let server;
 let io;
@@ -861,6 +862,132 @@ test('joining answers whoever asked, each time, and keeps nothing once it has', 
   }
   const serverSide = [...io.sockets.sockets.values()].find((s) => s.id === socket.id);
   assert.equal(serverSide.data.joining.size, 0);
+});
+
+test('one connection can only do so much, however fast it asks', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  const watcher = await join(roomId, 'priya');
+  await open(watcher.socket, roomId);
+
+  const count = (target, event, into, key) => target.on(event, (payload) => (into[key ?? payload.code ?? event] = (into[key ?? payload.code ?? event] ?? 0) + 1));
+  const got = {};
+  count(socket, ACTIONS.ACK, got, 'answered');
+  count(socket, ACTIONS.OT_ERROR, got);
+  count(socket, ACTIONS.INIT, got, 'text');
+  count(watcher.socket, ACTIONS.CURSOR, got, 'cursors');
+
+  // Edits that are not edits: each is answered, and each still comes out of the allowance.
+  for (let i = 0; i < 320; i++) socket.emit(ACTIONS.OPERATION, { roomId, message: {} });
+  await quiet(300);
+  assert.ok(got.answered >= 299 && got.answered <= 320, `${got.answered} answered`);
+  assert.equal(got.answered + got['too-fast'], 320);
+  assert.equal(otRooms.document(roomId), started.document);
+
+  got['too-fast'] = 0;
+  for (let i = 0; i < 15; i++) socket.emit(ACTIONS.SYNC, { roomId });
+  await quiet(300);
+  // One was spent opening the room above.
+  assert.ok(got.text >= 9 && got.text <= 10, `${got.text} sent the text`);
+  assert.equal(got.text + got['too-fast'], 15);
+
+  for (let i = 0; i < 200; i++) socket.emit(ACTIONS.CURSOR, { roomId, selection: { anchor: 0, head: 0 }, revision: 0 });
+  await quiet(300);
+  assert.ok(got.cursors >= 120 && got.cursors <= 150, `${got.cursors} cursors passed on`);
+
+  const asker = await stranger();
+  const answers = await Promise.all(Array.from({ length: 40 }, (_, i) => asker.emitWithAck(ACTIONS.JOIN, { roomId: `made-up-${i}`, username: 'sam' })));
+  assert.ok(answers.filter((answer) => answer.gone).length <= 31);
+  assert.ok(answers.some((answer) => answer.failed));
+});
+
+test('the code in a room cannot be made longer than a room’s may be', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  const room = MAX_DOCUMENT - started.document.length;
+
+  const refused = once(socket, ACTIONS.OT_ERROR);
+  socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    message: { type: 'op', revision: started.revision, seq: 1, op: inserting(0, 'x'.repeat(room + 1)) },
+  });
+  assert.match((await refused).reason, /as long as it may be/);
+  assert.equal(otRooms.document(roomId), started.document);
+
+  // Up to the limit is taken.
+  const answer = await type(socket, roomId, started.revision, 1, inserting(0, 'x'.repeat(room)));
+  assert.equal(answer.type, 'ack');
+  assert.equal(otRooms.document(roomId).length, MAX_DOCUMENT);
+});
+
+/** Run the rest of this test with a store, and put things back as the other tests expect. */
+async function withStore(t) {
+  const store = fakeStore();
+  interviews.use(store);
+  await otRooms.init(store, { lingerMs: 0 });
+  t.after(() => {
+    interviews.use(null);
+    return otRooms.init(null, { lingerMs: 0 });
+  });
+  return store;
+}
+
+test('a room that cannot be read back is not opened empty over what was saved', async (t) => {
+  const store = await withStore(t);
+  const { roomId } = await createInterview();
+  const first = await join(roomId, 'sam');
+  const started = await open(first.socket, roomId);
+  await type(first.socket, roomId, started.revision, 1, inserting(0, '// kept\n'));
+  first.socket.close();
+  await quiet();
+  const saved = store.data.get(`ot:doc:${roomId}`);
+  assert.ok(JSON.parse(saved).document.startsWith('// kept\n'));
+
+  store.down = true;
+  const back = await join(roomId, 'sam');
+  const refused = once(back.socket, ACTIONS.OT_ERROR);
+  back.socket.emit(ACTIONS.SYNC, { roomId });
+  assert.equal((await refused).reason, 'could not open the room');
+  assert.equal(otRooms.document(roomId), '');
+  assert.equal(store.data.get(`ot:doc:${roomId}`), saved);
+
+  store.down = false;
+  assert.ok((await open(back.socket, roomId)).document.startsWith('// kept\n'));
+});
+
+test('while interviews cannot be looked up, nobody is told theirs is gone', async (t) => {
+  const store = await withStore(t);
+  // An id of the shape a created interview has, and not in this process's memory.
+  const roomId = '3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e';
+  const asker = await stranger();
+
+  store.down = true;
+  assert.deepEqual(await asker.emitWithAck(ACTIONS.JOIN, { roomId, username: 'sam' }), { failed: true });
+  assert.equal((await fetch(`${base}/api/interviews/${roomId}`)).status, 500);
+
+  store.down = false;
+  assert.deepEqual(await asker.emitWithAck(ACTIONS.JOIN, { roomId, username: 'sam' }), { gone: true });
+  assert.equal((await fetch(`${base}/api/interviews/${roomId}`)).status, 404);
+});
+
+test('every open room can be written at once, without waiting for its turn', async (t) => {
+  const store = await withStore(t);
+  const typed = [];
+  for (const name of ['sam', 'priya']) {
+    const { roomId } = await createInterview();
+    const { socket } = await join(roomId, name);
+    const started = await open(socket, roomId);
+    await type(socket, roomId, started.revision, 1, inserting(0, `// ${name}\n`));
+    typed.push({ roomId, text: `// ${name}\n` });
+  }
+  for (const { roomId } of typed) assert.equal(store.data.has(`ot:doc:${roomId}`), false, 'already written');
+
+  assert.ok((await otRooms.saveAll()) >= 2);
+  for (const { roomId, text } of typed) {
+    assert.ok(JSON.parse(store.data.get(`ot:doc:${roomId}`)).document.startsWith(text));
+  }
 });
 
 test('a cursor is passed on as a cursor and nothing else, and only from inside the room', async () => {

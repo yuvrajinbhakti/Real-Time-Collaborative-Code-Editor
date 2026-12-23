@@ -12,14 +12,13 @@
  *
  * Persistence is the one part of this that can fail for reasons that have
  * nothing to do with editing: Redis is unreachable, credentials rotate, the free
- * tier is asleep. None of that should stop two people typing. So every method
- * here answers rather than throws, a failed load is indistinguishable from a
- * room that was never saved, and a failed save is logged and forgotten.
+ * tier is asleep. None of that should stop two people who are already typing.
+ * So a failed save is logged and forgotten, and the sidebar's list of who has
+ * been here answers empty rather than throwing. `load` is the one that
+ * throws, and says why where it is defined.
  *
- * Redis is not configured on the current deployment at all. With no
- * `REDIS_HOST`/`REDIS_URL` this is inert and the application behaves exactly as
- * it did before — which is the point: turning it on should be a deployment
- * decision, not a code change.
+ * With no `REDIS_HOST`/`REDIS_URL` this is inert and a room lasts as long as
+ * the process does: turning it on is a deployment decision, not a code change.
  *
  * ## What is stored, and what is deliberately not
  *
@@ -59,29 +58,32 @@ function use(service) {
 }
 
 /**
- * The saved state of a room, or null if there is none.
+ * The saved state of a room, or null if there is none. Throws when the store
+ * could not be asked.
  *
- * Null covers both "never saved" and "the store is unreachable", and the caller
- * treats them the same: start a fresh room. Distinguishing them would only let
- * the application do something clever about an outage, and the clever thing —
- * refusing to open the room — is worse than opening a blank one.
+ * Those two used to be one answer, on the reasoning that opening a blank room
+ * during an outage beat refusing to open it. It does not: the blank room is
+ * saved a moment later, over the code that was there, and what was an outage
+ * is then a loss nobody can undo. So a room that cannot be read is not
+ * opened, the editor says it cannot reach the room and tries again, and the
+ * saved text is still there when the store is.
+ *
+ * A record that is there and is not a document is still null. There is no
+ * text in it to protect.
  *
  * @returns {Promise<{ document: string, revision: number } | null>}
  */
 async function load(roomId) {
   if (!enabled) return null;
+  const raw = await redis.read(KEY(roomId));
+  if (!raw) return null;
   try {
-    const raw = await redis.get(KEY(roomId));
-    if (!raw) return null;
     const parsed = JSON.parse(raw);
-    // Anything malformed is treated as absent rather than trusted. A document
-    // that is not a string would end up inside `Server`, where it throws on
-    // construction and takes the room down with it.
     if (typeof parsed?.document !== 'string') return null;
     if (!Number.isInteger(parsed?.revision) || parsed.revision < 0) return null;
     return { document: parsed.document, revision: parsed.revision };
   } catch (error) {
-    console.warn(`[ot-store] load failed for ${roomId}:`, error.message);
+    console.warn('[ot-store] a saved room could not be understood:', error.message);
     return null;
   }
 }
