@@ -41,15 +41,24 @@ const EMPTY = Object.freeze({ text: '', ratings: Object.freeze({}), verdict: nul
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/** The parts notes have. Anything else beside them is not notes. */
+const PARTS = new Set(['text', 'ratings', 'verdict']);
+
 /**
  * Notes as they will be kept, or null if `input` is not notes.
  *
  * Strict rather than forgiving: a rating for a criterion that does not exist,
  * or text past the limit, refuses the whole thing. Dropping the part that does
  * not fit would report a save that lost something.
+ *
+ * So does a part this does not know. It used to be ignored, and that was the
+ * one way to lose everything quietly: notes sent a level too deep, as
+ * `{"notes": {...}}`, had none of the parts that are known, which is what
+ * empty notes look like, and empty notes are a request to keep none.
  */
 function clean(input) {
   if (!isPlainObject(input)) return null;
+  if (Object.keys(input).some((part) => !PARTS.has(part))) return null;
   const { text = '', ratings = {}, verdict = null } = input;
 
   if (typeof text !== 'string' || !isPlainObject(ratings)) return null;

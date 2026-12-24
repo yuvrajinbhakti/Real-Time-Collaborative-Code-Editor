@@ -97,7 +97,7 @@ function shakyNetwork() {
 }
 
 let server = await startServer();
-const { send, person, people, problems, typeKeys, press, close: closeBrowser } = await openBrowser(PORT);
+const { send, person, people, problems, sent, typeKeys, press, close: closeBrowser } = await openBrowser(PORT);
 const results = [];
 let failed = 0;
 const check = (name, ok, detail = '') => {
@@ -135,6 +135,7 @@ try {
 
     // --- create
     await host.goto(`${BASE}/`);
+    check('the first page keeps its footer at the foot of the window', await host.until(`document.querySelector('footer')`, 'the first page', 5000).catch(() => false) && await host.evaluate(`getComputedStyle(document.querySelector('footer')).position === 'fixed'`));
     await host.evaluate(`__fill('input[aria-label="Your name"]', 'Priya'); __button('Create interview').click()`);
     await host.until(`location.pathname.startsWith('/interview/') && document.querySelector('.CodeMirror')`, 'the room');
     await host.evaluate(`void 0`);
@@ -428,16 +429,19 @@ try {
     // The dialog is drawn a moment before it has taken the page over.
     const taken = await host.until(`document.querySelector('.iv-dialog') && document.querySelector('.iv-main').inert`, 'the picker to take the page over', 3000).catch(() => false);
     check('behind an open dialog the page cannot be reached, and the keyboard is in the dialog', Boolean(taken) && await host.evaluate(`document.querySelector('.iv-side').inert && Boolean(document.activeElement.closest('.iv-dialog'))`));
+    check('the foot of a dialog is in the dialog, and not pinned to the window', await host.evaluate(`(() => { const foot = document.querySelector('.iv-dialog footer'); return Boolean(foot) && getComputedStyle(foot).position !== 'fixed'; })()`));
     await press(host, 'Escape', 'Escape', 27);
     await host.until(`!document.querySelector('.iv-dialog')`, 'the picker to close on Escape');
     check('closing it gives back the page, and the keyboard to what opened it', (await host.until(`!document.querySelector('.iv-main').inert && !document.querySelector('.iv-side').inert && document.activeElement === __button('Choose a question')`, 'the page to be given back', 3000).catch(() => false)) === true);
 
-    // --- a review that cannot be had says so, and asking again sends the code as it is now
+    // --- a review that cannot be had says so, and asking again asks the server again
+    // How many times a review was asked for, and no more: the page names the
+    // room and the server reviews the text it holds, which its own tests check.
     await host.evaluate(`(() => {
-        window.__reviewed = [];
+        window.__reviewsAsked = 0;
         const real = window.fetch;
         window.fetch = (address, init) => {
-            if (String(address).includes('/api/ai-review/create')) __reviewed.push(JSON.parse(init.body).code);
+            if (String(address).includes('/api/ai-review/create')) __reviewsAsked += 1;
             return real(address, init);
         };
         __button('AI review').click();
@@ -455,9 +459,8 @@ try {
     await typeKeys(host, '// typed since\n');
     await host.until(`__code().startsWith('// typed since')`, 'the typing to land');
     await host.evaluate(`__button('Try again').click()`);
-    await host.until(`__reviewed.length === 2`, 'the second review to be asked for');
-    const reviewed = await host.evaluate('__reviewed');
-    check('asking again reviews the code as it is now', reviewed[0] === untabbed && reviewed[1] === (await host.evaluate('__code()')) && reviewed[1].startsWith('// typed since'), JSON.stringify(reviewed.map((code) => code.slice(0, 20))));
+    const askedAgain = await host.until(`__reviewsAsked === 2`, 'the second review to be asked for', 5000).catch(() => false);
+    check('trying again asks the server for a review again, once', askedAgain === true, `asked ${await host.evaluate('__reviewsAsked')} times`);
     await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
     await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close');
     check('closing the review while typing leaves the keyboard in the code', await host.evaluate(inEditor));
@@ -645,6 +648,122 @@ try {
         check('redo puts it back for both', (await settled()) && redone.includes('after-undo') && redone === (await host.evaluate('__code()')), JSON.stringify(redone.slice(-30)));
     }
 
+    // --- one key that changes several places at once
+    {
+        const editor = `document.querySelector('.CodeMirror').CodeMirror`;
+        const select = (who, ...ranges) => who.evaluate(`(() => { const cm = ${editor}; cm.focus(); cm.setSelections(${JSON.stringify(ranges.map(([from, to = from]) => ({ anchor: { line: from[0], ch: from[1] }, head: { line: to[0], ch: to[1] } })))}); return true; })()`);
+        const both = async () => [await host.evaluate('__code()'), await guest.evaluate('__code()')];
+        // Characters that are two to the editor and one to the room, on every line.
+        const lines = ['one 😀', 'two 😀', 'three 😀'];
+        await host.evaluate(`__type(${JSON.stringify(lines.join('\n') + '\n')})`);
+        await settled();
+        check('the editor is told what ends a line, so the text it holds is the room’s', (await host.evaluate(`${editor}.getOption('lineSeparator')`)) === '\n' && (await guest.evaluate(`${editor}.getOption('lineSeparator')`)) === '\n');
+
+        await select(host, [[0, 0], [2, 3]]);
+        await press(host, 'Tab', 'Tab', 9);
+        let agreed = await settled();
+        let [hosts, guests] = await both();
+        check('Tab over three lines indents the three of them, for both', agreed && hosts === guests && lines.every((line, at) => hosts.split('\n')[at] !== line && hosts.split('\n')[at].trimStart() === line), JSON.stringify([hosts, guests]));
+        await press(host, 'Tab', 'Tab', 9, 8);
+        agreed = await settled();
+        [hosts, guests] = await both();
+        check('and Shift-Tab over them leaves both with the same text', agreed && hosts === guests && !(await host.evaluate(`Boolean(document.querySelector('.iv-notice'))`)), JSON.stringify([hosts, guests]));
+
+        await host.evaluate(`__type(${JSON.stringify(lines.join('\n') + '\n')})`);
+        await settled();
+        await select(host, [[0, 0]], [[1, 0]], [[2, 0]]);
+        await typeKeys(host, '3C');
+        agreed = await settled();
+        [hosts, guests] = await both();
+        check('typing at three cursors puts it in three places, for both', agreed && hosts === guests && hosts === lines.map((line) => `3C${line}\n`).join(''), JSON.stringify([hosts, guests]));
+        await press(host, 'z', 'KeyZ', 90, 2);
+        agreed = await settled();
+        [hosts, guests] = await both();
+        check('and one undo takes all three out, for both', agreed && hosts === guests && hosts === lines.join('\n') + '\n', JSON.stringify([hosts, guests]));
+
+        // --- undo takes back what a person thinks of as one thing
+        const untouched = hosts;
+        await focusEditor(guest);
+        for (const key of ['G', 'R', 'P']) await typeKeys(guest, key);
+        agreed = await settled();
+        check('three keys, one after another', agreed && (await host.evaluate('__code()')) === `GRP${untouched}`, JSON.stringify((await host.evaluate('__code()')).slice(0, 20)));
+        await press(guest, 'z', 'KeyZ', 90, 2);
+        agreed = await settled();
+        [hosts, guests] = await both();
+        check('are undone by one press', agreed && hosts === untouched && guests === untouched, JSON.stringify([hosts, guests]));
+        await select(guest, [[0, 0], [0, 3]]);
+        await typeKeys(guest, 'OVER');
+        agreed = await settled();
+        check('typing over a selection', agreed && (await host.evaluate('__code()')) === untouched.replace('one', 'OVER'), JSON.stringify((await host.evaluate('__code()')).slice(0, 20)));
+        await press(guest, 'z', 'KeyZ', 90, 2);
+        agreed = await settled();
+        [hosts, guests] = await both();
+        check('is undone by one press too', agreed && hosts === untouched && guests === untouched, JSON.stringify([hosts, guests]));
+
+        // --- where somebody else's cursor is drawn
+        const drawnAt = (name) => `(() => { const cm = ${editor}; const mark = cm.getAllMarks().find((m) => m.replacedWith?.textContent === ${JSON.stringify(name)}); return mark ? cm.indexFromPos(mark.find()) : -1; })()`;
+        await focusEditor(guest);
+        await typeKeys(guest, 'CARET');
+        await settled();
+        const drawn = await host.until(`${drawnAt('Arjun')} === 5`, 'the guest’s cursor on the host', 3000).catch(() => false);
+        await sleep(300);
+        check('somebody who has just typed has their cursor drawn after what they typed, not further on', drawn && (await host.evaluate(drawnAt('Arjun'))) === 5, `drawn at ${await host.evaluate(drawnAt('Arjun'))}, and is at 5`);
+
+        check('every edit a page sends says which life of the room it is for', sent.some((frame) => frame.event === 'ot-op') && sent.every((frame) => frame.event !== 'ot-op' || frame.epoch), `${sent.filter((frame) => frame.event === 'ot-op' && !frame.epoch).length} of ${sent.filter((frame) => frame.event === 'ot-op').length} did not`);
+    }
+
+    // --- somebody else running the code
+    {
+        await host.evaluate(`__fill('.iv-field select', 'javascript')`);
+        await guest.until(`document.querySelector('.iv-field select').value === 'javascript'`, 'language on guest');
+        await host.evaluate(`__type(${JSON.stringify(`console.log('LOOPING');\nwhile (true) {}\n`)})`);
+        await settled();
+        await guest.evaluate(`__button('Run').click()`);
+        const told = await host.until(`__status().includes('Arjun is running')`, 'the guest’s run on the host', 3000).catch(() => false);
+        check('while somebody else runs the code this page says so, and can still run its own', told && await host.evaluate(`!__button('Run').disabled && __button('Run').textContent.trim() === 'Run'`), await host.evaluate('__status()'));
+
+        // Two seconds into theirs, so that theirs ends while this one is going.
+        await sleep(2000);
+        await host.evaluate(`__button('Run').click()`);
+        const started = await host.until(`__status().includes('Priya is running') && __button('Running…')?.disabled`, 'the host’s own run', 3000).catch(() => false);
+        const theirs = await host.until(`__output().includes('LOOPING')`, 'the guest’s result on the host', 8000).catch(() => false);
+        check('their result arriving does not end this page’s own run', started && theirs && await host.evaluate(`__status().includes('Priya is running') && Boolean(__button('Running…')?.disabled)`), await host.evaluate('__status()'));
+        const ended = await host.until(`__status().includes('run by Priya')`, 'the host’s run to end', 10000).catch(() => false);
+        check('which ends when it ends', ended && (await host.evaluate('__status()')).includes('Stopped after 5 seconds') && await host.evaluate(`!__button('Run').disabled`), await host.evaluate('__status()'));
+        await guest.until(`!__status().includes('is running')`, 'the guest to hear of it', 4000).catch(() => false);
+
+        const rae = await person('rae');
+        await rae.goto(invite);
+        await rae.until(`document.body.textContent.includes('Join the interview')`, 'the name prompt');
+        await rae.evaluate(`__fill('input[aria-label="Your name"]', 'Rae'); __button('Join').click()`);
+        await rae.until(`document.querySelector('.CodeMirror') && __standing() === 'Connected' && __code().includes('LOOPING')`, 'rae in the room');
+        check('somebody arriving is added to the list everybody has, once', (await host.until(`document.querySelector('.iv-people').textContent.includes('Rae')`, 'rae on the host’s list', 4000).catch(() => false)) && (await guest.evaluate(`[...document.querySelectorAll('.iv-people > *')].map((e) => e.textContent).filter((text) => text.includes('Rae')).length`)) === 1 && (await guest.evaluate(`document.querySelectorAll('.iv-people > *').length`)) === 3);
+        await rae.evaluate(`__button('Run').click()`);
+        const running = await host.until(`__status().includes('Rae is running')`, 'rae’s run on the host', 3000).catch(() => false);
+        await rae.goto('about:blank');
+        // The program is a loop that would have run for five seconds, and its page is gone.
+        check('somebody who leaves while running the code is no longer said to be running it', running && await host.until(`!__status().includes('is running')`, 'the run to be forgotten', 3000).catch(() => false), await host.evaluate('__status()'));
+        await host.until(`!document.querySelector('.iv-people').textContent.includes('Rae')`, 'rae gone', 4000).catch(() => false);
+    }
+
+    // --- Python that does not end its last line
+    {
+        await host.evaluate(`__fill('.iv-field select', 'python')`);
+        await guest.until(`document.querySelector('.iv-field select').value === 'python'`, 'language on guest');
+        const python = async (...program) => {
+            await host.evaluate(`__type(${JSON.stringify(program.join('\n') + '\n')})`);
+            await settled();
+            return run(host, 90000);
+        };
+        r = await python('import sys', 'print("no newline", end="")', 'print(" and none here", end="", file=sys.stderr)');
+        check('what Python prints without ending the line is shown, from both streams, in order', r.output === 'no newline and none here' && r.status.includes('Finished'), `${r.status} | ${JSON.stringify(r.output)}`);
+        check('and reaches the other person', (await guest.until(`__output() === 'no newline and none here'`, 'the output on the guest', 4000).catch(() => false)) === true);
+        r = await python('print("so far", end="")', 'raise ValueError("boom")');
+        check('a Python program that fails has said what it said first, and the traceback starts its own line', r.output === 'so far\nTraceback (most recent call last):\n  File "<exec>", line 2, in <module>\nValueError: boom\n' && r.status.includes('error'), `${r.status} | ${JSON.stringify(r.output)}`);
+        r = await python('print("thinking...", end="")', 'while True:', '    pass');
+        check('and so has one stopped by the time limit', r.output === 'thinking...' && r.status.includes('Stopped after 5 seconds'), `${r.status} | ${JSON.stringify(r.output)}`);
+    }
+
     check('nothing typed or pasted is in the server log', !serverLog.includes('PASTED-') && !serverLog.includes('UNDO-ME') && serverLog.length > 0);
 
     // --- somebody whose network drops
@@ -674,6 +793,8 @@ try {
 
         network.mend();
         check('coming back, they are sent what they missed', (await connected()) && (await settled()) && (await wren.evaluate(`__count('WHILE-AWAY ')`)) === 1, JSON.stringify((await wren.evaluate('__code()')).slice(0, 40)));
+        const asked = sent.filter((frame) => frame.who === 'wren' && frame.event === 'ot-resync');
+        check('and asking for it says which life of the room they were in', asked.length > 0 && asked.every((frame) => frame.epoch), `${asked.filter((frame) => !frame.epoch).length} of ${asked.length} did not`);
         await typeAtStart(wren, 'BACK ');
         check('and what they type afterwards reaches everybody', (await settled()) && (await host.evaluate(`__count('BACK ')`)) === 1);
 

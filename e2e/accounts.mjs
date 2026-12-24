@@ -12,7 +12,7 @@
 // Needs a Chromium (see browser.mjs) and a Postgres (see test-postgres.js).
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -67,9 +67,12 @@ const check = (name, ok, detail = '') => {
     if (!ok) failed++;
 };
 
-/** Every message the server has "sent", oldest first. */
+/** Every message the server has "sent", oldest first. A file with nothing in it yet is one still being written. */
 const mail = () =>
-    (existsSync(OUTBOX) ? readdirSync(OUTBOX) : []).sort().map((file) => JSON.parse(readFileSync(join(OUTBOX, file), 'utf8')));
+    (existsSync(OUTBOX) ? readdirSync(OUTBOX) : [])
+        .sort()
+        .filter((file) => statSync(join(OUTBOX, file)).size > 0)
+        .map((file) => JSON.parse(readFileSync(join(OUTBOX, file), 'utf8')));
 const linkIn = (message) => message.text.match(/https?:\/\/\S+/)[0];
 /** The message after the first `already`. Waited for: the page is answered before the mail has gone. */
 async function mailAfter(already) {
@@ -178,6 +181,7 @@ try {
 
     await phone.goto(`${BASE}/interviews`);
     check('the account lists it', (await says(phone, 'No question set')) && (await says(phone, 'JavaScript')) && (await phone.evaluate(`document.querySelectorAll('.iv-listRow').length`)) === 1, await text(phone));
+    check('what is said under the list is under it, and not pinned over it', await phone.evaluate(`(() => { const foot = document.querySelector('.iv-listFoot'); const last = [...document.querySelectorAll('.iv-listRow')].pop(); return getComputedStyle(foot).position !== 'fixed' && foot.getBoundingClientRect().top >= last.getBoundingClientRect().bottom; })()`));
     await sleep(600);
 
     // --- the server stops and starts again, with no Redis to remember anything

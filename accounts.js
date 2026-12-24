@@ -63,6 +63,14 @@ const SESSION_HOURS = 24;
 const SEEN_WRITE_SECONDS = 60;
 
 const TIDY_EVERY_MS = 60 * 60 * 1000;
+/**
+ * And once soon after starting. A host that restarts this process more often
+ * than hourly, on every deploy or after every idle spell, would otherwise
+ * never reach the first of the hourly ones, and nothing would ever be
+ * deleted for being old. Not at once: starting is when everything else is
+ * also asking the database for something.
+ */
+const TIDY_SOON_MS = 30 * 1000;
 
 /** The longest address the standards allow. */
 const MAX_EMAIL = 254;
@@ -79,6 +87,7 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Set by `start`: where the site is, and how it sends mail. Null while there are no accounts. */
 let running = null;
 let tidying = null;
+let tidyingSoon = null;
 
 const digest = (token) => crypto.createHash('sha256').update(token).digest();
 const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -138,28 +147,39 @@ function siteOf(env) {
  * alternative is a sign-in form that takes an address and sends nothing.
  *
  * @param {NodeJS.ProcessEnv} [env]
- * @param {{forgotten?: (roomId: string) => void}} [options]  told of each
- *   interview deleted here for being kept as long as one is, so that a
- *   process still holding it lets go
+ * @param {{forgotten?: (roomId: string) => void, tidySoonMs?: number}} [options]
+ *   `forgotten` is told of each interview deleted here for being kept as
+ *   long as one is, so that a process still holding it lets go. `tidySoonMs`
+ *   is how long after starting the first tidying is; the tests do not wait.
  * @returns {Promise<boolean>} whether there are accounts
  */
-async function start(env = process.env, { forgotten = () => {} } = {}) {
+async function start(env = process.env, { forgotten = () => {}, tidySoonMs = TIDY_SOON_MS } = {}) {
   if (!env.DATABASE_URL) return false;
   const site = siteOf(env);
   const mail = mailer.configure(env);
   vault.use(env);
   await db.connect(env.DATABASE_URL, { ca: env.DATABASE_CA });
+  // Started again without being stopped: the timers of the time before are not left running.
+  clearInterval(tidying);
+  clearTimeout(tidyingSoon);
   running = { site, mail, forgotten };
-  tidying = setInterval(() => tidy().catch((error) => console.warn('[accounts] tidying failed:', error.message)), TIDY_EVERY_MS);
+  // Never awaited, and never thrown from: tidying that fails is tried again
+  // in an hour, and is no reason for the site not to start.
+  const tidyQuietly = () => tidy().catch((error) => console.warn('[accounts] tidying failed:', error.message));
+  tidying = setInterval(tidyQuietly, TIDY_EVERY_MS);
+  tidyingSoon = setTimeout(tidyQuietly, tidySoonMs);
   // Not a reason to keep the process alive.
   tidying.unref();
+  tidyingSoon.unref();
   console.log(`👤 Accounts: on (sign-in links are ${mail.how})`);
   return true;
 }
 
 async function stop() {
   clearInterval(tidying);
+  clearTimeout(tidyingSoon);
   tidying = null;
+  tidyingSoon = null;
   running = null;
   vault.forget();
   await db.close();

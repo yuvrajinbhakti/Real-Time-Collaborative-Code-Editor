@@ -13,19 +13,35 @@ const hostCookie = require('./host-cookie');
 const session = require('./session');
 const keptInterviews = require('./kept-interviews');
 const interviewRoutes = require('./interview-routes');
+const { callerKey } = require('./address-key');
 
-const limited = (max, message) =>
-  rateLimit({ windowMs: 15 * 60 * 1000, max, standardHeaders: true, legacyHeaders: false, message: { message } });
+const QUARTER_HOUR_MS = 15 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A caller is an address, or for IPv6 the /64 it is in: see `address-key.js`. */
+const limited = (max, message, windowMs = QUARTER_HOUR_MS) =>
+  rateLimit({ windowMs, max, standardHeaders: true, legacyHeaders: false, keyGenerator: callerKey, message: message && { message } });
 
 /*
  * Per caller, or for the whole site where the server cannot tell callers
  * apart; see `interview-routes.js`. These stop a loop. What stops one mailbox
  * being sent link after link is counted per mailbox, in `accounts.js`.
  */
-const asking = limited(30, 'Too many sign-in links asked for. Try again later.');
+const TOO_MANY_LINKS = 'Too many sign-in links asked for. Try again later.';
+const asking = limited(30, TOO_MANY_LINKS);
+/*
+ * And in a day. Thirty every quarter of an hour is 2,880 a day, which is
+ * more than the 2,000 links the whole site sends in one (`accounts.js`): one
+ * caller, asking for a link for a new address each time, could use up
+ * everybody's, and nobody could sign in until the next day. A tenth of the
+ * site's is far more than anybody signing in needs, and leaves the other
+ * nine for everybody else.
+ */
+const LINKS_ASKED_A_DAY = 200;
+const askingToday = limited(LINKS_ASKED_A_DAY, TOO_MANY_LINKS, DAY_MS);
 const finishing = limited(120, 'Too many attempts to sign in. Try again later.');
 const deleting = limited(20, 'Too many attempts. Try again later.');
-const reading = rateLimit({ windowMs: 60 * 1000, max: 600, standardHeaders: true, legacyHeaders: false });
+const reading = limited(600, undefined, 60 * 1000);
 
 /*
  * An address or a token, and nothing else, so nothing larger is read. The
@@ -71,7 +87,7 @@ function attach(app) {
     }
   });
 
-  app.post('/api/sign-in', asking, smallBody, async (req, res) => {
+  app.post('/api/sign-in', asking, askingToday, smallBody, async (req, res) => {
     try {
       if (!mayChange(req, res)) return;
       const email = accounts.address(req.body?.email);
@@ -175,4 +191,4 @@ function attach(app) {
   });
 }
 
-module.exports = { attach, readsOwnBody };
+module.exports = { attach, readsOwnBody, askingToday, LINKS_ASKED_A_DAY };

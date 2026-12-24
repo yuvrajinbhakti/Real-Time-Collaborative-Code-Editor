@@ -1,16 +1,21 @@
 /**
- * The metrics Prometheus was already configured to scrape.
+ * The metrics a Prometheus scraper reads from `/metrics`.
  *
- * A `prometheus.yml` in this repository scraped `app:5000/metrics` every fifteen
- * seconds from the day it was written, a load test hit the same path, and
- * `prom-client` was a dependency the whole time — but no route ever served it. The scrape target did
- * not exist, so the dashboards had nothing behind them.
+ * This repository once had a `prometheus.yml` that scraped `app:5000/metrics`
+ * every fifteen seconds, a load test that hit the same path, and `prom-client`
+ * as a dependency the whole time, with no route that served any of it. The
+ * scrape target did not exist, so the dashboards had nothing behind them.
+ * That file and the stack around it have since gone from here; the route
+ * stayed, and whoever runs this points a scraper of their own at it.
  *
- * That matters more here than it would elsewhere, because the write-up for this
- * project is *about* claims that outran what was actually checked. "The stack
- * ships with Prometheus and Grafana" was true of the configuration and false of
- * the application. This file is the cheaper of the two fixes: make the sentence
- * true rather than soften it.
+ * It mattered more here than it would elsewhere, because the write-up for
+ * this project is *about* claims that outran what was actually checked. "The
+ * stack ships with Prometheus and Grafana" was true of the configuration and
+ * false of the application. This file was the cheaper of the two fixes: make
+ * the sentence true rather than soften it.
+ *
+ * The route is not this file's, and it does not answer to everybody: the
+ * scraper sends METRICS_TOKEN as a bearer token. See operator-only.js.
  *
  * ## What is measured, and why these
  *
@@ -40,6 +45,8 @@
  * bounded snapshot instead.
  */
 
+const { said } = require('../log-line');
+
 let client = null;
 let registry = null;
 
@@ -55,7 +62,7 @@ function init() {
   try {
     client = require('prom-client');
   } catch (error) {
-    console.log(`📊 Metrics: off (${error.message})`);
+    console.log(`📊 Metrics: off (${said(error)})`);
     return false;
   }
 
@@ -114,7 +121,7 @@ function init() {
     registers: [registry],
   });
 
-  console.log('📊 Metrics: on at /metrics');
+  console.log('📊 Metrics: on');
   return true;
 }
 

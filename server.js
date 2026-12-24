@@ -19,7 +19,23 @@ const interviews = require('./interviews');
 const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
 const metrics = require('./services/metrics');
+const { operatorOnly, usable: isUsableToken } = require('./operator-only');
+const { callers, addressFor } = require('./socket-callers');
+const { proxyHops } = require('./proxy-hops');
+const { said } = require('./log-line');
+const { MAX_MESSAGE_BYTES } = require('./src/limits');
 metrics.init();
+
+/*
+ * Which kind of place this is running in.
+ *
+ * Asked in one place. Left unset it used to be two things at once: reported
+ * as production, by the status pages and the line printed at start, and
+ * acted on as anything but, by the two settings below that go by it. Unset is
+ * development, which is what was acted on, and is now what is said.
+ */
+const environment = process.env.NODE_ENV || 'development';
+const inProduction = environment === 'production';
 
 /**
  * Redis, if it is configured — or null.
@@ -48,32 +64,26 @@ async function connectStore() {
     console.log(`💾 Document persistence: on${connected ? '' : ' (Redis is not answering yet; still trying)'}`);
     return redisService;
   } catch (error) {
-    console.log(`💾 Document persistence: off (${error.message})`);
+    console.log(`💾 Document persistence: off (${said(error)})`);
     return null;
   }
 }
 
-// Import AI and enhanced services (with fallbacks)
+// The review service, or something that answers the same questions with "no".
 let aiCodeReviewService;
-let logger = console; // Fallback to console if logger service not available
 
 try {
   aiCodeReviewService = require('./services/aiCodeReview');
   console.log('✅ AI Code Review service loaded');
 } catch (error) {
-  console.log('⚠️ AI Code Review service not available:', error.message);
-  // Create a mock service to prevent errors
+  console.log('⚠️ AI Code Review service not available:', said(error));
+  // Everything this file asks of the real one. `cleanup` was missing, so a
+  // server running without reviews logged a failure every hour for good.
   aiCodeReviewService = {
     initialize: () => {},
-    getMetrics: () => ({ isEnabled: false, provider: 'none', isFree: false })
+    cleanup: () => {},
+    getMetrics: () => ({ isEnabled: false, provider: 'none' })
   };
-}
-
-try {
-  logger = require('./services/logger');
-  console.log('✅ Logger service loaded');
-} catch (error) {
-  console.log('⚠️ Logger service not available, using console');
 }
 
 // Initialize services
@@ -86,7 +96,7 @@ setInterval(() => {
   try {
     aiCodeReviewService.cleanup();
   } catch (error) {
-    console.error('AI Code Review cleanup failed:', error.message);
+    console.error('AI Code Review cleanup failed:', said(error));
   }
 }, 60 * 60 * 1000).unref();
 
@@ -101,8 +111,16 @@ setInterval(() => {
  * its own address in a header, so the figure is the deployment's to raise
  * (TRUST_PROXY) and never guessed upward here.
  */
-const hops = Number(process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? 1 : 0));
-app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 0);
+const hops = Number(process.env.TRUST_PROXY ?? (inProduction ? 1 : 0));
+const trustedHops = Number.isInteger(hops) && hops >= 0 ? hops : 0;
+app.set('trust proxy', trustedHops);
+
+// Whether that figure is right is watched for, and said: see proxy-hops.js.
+const proxies = proxyHops(trustedHops);
+app.use((req, res, next) => {
+  proxies.saw(req);
+  next();
+});
 
 // Middleware setup
 pagePolicies.attach(app);
@@ -128,7 +146,7 @@ let stopping = false;
  * out of. ALLOWED_ORIGINS, comma-separated, is for a deployment whose pages
  * really are served from somewhere else, and for the dev server on 3000.
  */
-const otherOrigins = (process.env.ALLOWED_ORIGINS ?? (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3000'))
+const otherOrigins = (process.env.ALLOWED_ORIGINS ?? (inProduction ? '' : 'http://localhost:3000'))
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
@@ -137,14 +155,21 @@ const otherOrigins = (process.env.ALLOWED_ORIGINS ?? (process.env.NODE_ENV === '
 // been written for the last time.
 const mayConnect = ({ headers }) => !stopping && (hostCookie.fromThisSite(headers) || otherOrigins.includes(headers.origin));
 
+// And only so many at once from one address: see socket-callers.js. The
+// address is the one the limits on the routes go by, read the same way. Not
+// while that address is plainly a proxy's, when it would be so many for
+// everybody there is.
+const socketCallers = callers(addressFor(app), { believed: proxies.callersAreVisitors });
+
 const io = new Server(server, {
   cors: { origin: otherOrigins, methods: ['GET', 'POST'], credentials: true },
-  allowRequest: (req, decide) => decide(null, mayConnect(req)),
+  allowRequest: (req, decide) => decide(null, mayConnect(req) && socketCallers.mayOpen(req)),
   // The largest message taken, half the default. The biggest things a
   // browser sends are an edit as long as a document may be and a program's
   // output, and either fits several times over whatever it is written in.
-  maxHttpBufferSize: 512 * 1024,
+  maxHttpBufferSize: MAX_MESSAGE_BYTES,
 });
+socketCallers.watch(io);
 
 // Health check endpoints (required for Render deployment)
 app.get('/health', (req, res) => {
@@ -156,8 +181,15 @@ app.get('/health', (req, res) => {
   });
 });
 
+/*
+ * The two below are for whoever runs this, and answer to METRICS_TOKEN and
+ * to nothing else: see operator-only.js. `/health`, above, is what the host
+ * asks to learn whether this is up, and says no more than that.
+ */
+const forTheOperator = operatorOnly(process.env.METRICS_TOKEN);
+
 /** What a Prometheus scraper reads. See services/metrics.js. */
-app.get('/metrics', async (req, res) => {
+app.get('/metrics', forTheOperator, async (req, res) => {
   if (!metrics.enabled()) {
     // Said plainly rather than returning an empty 200, which a scraper cannot
     // tell from an application that simply has nothing to report.
@@ -174,7 +206,7 @@ app.get('/metrics', async (req, res) => {
   return res.send(await metrics.text());
 });
 
-app.get('/health/detailed', (req, res) => {
+app.get('/health/detailed', forTheOperator, (req, res) => {
   const memUsage = process.memoryUsage();
   
   res.json({
@@ -188,7 +220,7 @@ app.get('/health/detailed', (req, res) => {
       heapTotal: Math.round(memUsage.heapTotal / 1024 / 1024) + ' MB',
       external: Math.round(memUsage.external / 1024 / 1024) + ' MB'
     },
-    environment: process.env.NODE_ENV || 'production',
+    environment,
     nodeVersion: process.version,
     platform: process.platform,
     features: {
@@ -198,25 +230,21 @@ app.get('/health/detailed', (req, res) => {
     // Operational transform state, per room. `history` is the number of
     // operations still rebaseable; it is the figure that decides how expensive a
     // late operation is, so it is worth being able to see it from outside.
-    // Without the rooms' names: this is answered to anybody, and an
-    // interview's address is all it takes to walk into one.
+    // Without the rooms' names, even here: an interview's address is all it
+    // takes to walk into one, and whoever reads this has no use for it.
     documents: otRooms.stats().map(({ roomId, ...figures }) => figures)
   });
 });
 
-// API routes
+// Answered to anybody, so it says what anybody may know: that this is up,
+// and whether there are reviews to be had. It used to add which environment
+// this is, where it is hosted and whose model writes the reviews, none of
+// which a page here asks for.
 app.get('/api/status', (req, res) => {
-  const aiMetrics = aiCodeReviewService.getMetrics();
-  res.json({ 
-    status: 'online', 
-    mode: process.env.NODE_ENV || 'production', 
+  res.json({
+    status: 'online',
     timestamp: new Date().toISOString(),
-    platform: 'Render',
-    features: {
-      aiCodeReview: aiMetrics.isEnabled,
-      aiProvider: aiMetrics.provider || 'none',
-      isFree: aiMetrics.isFree || false
-    }
+    features: { aiCodeReview: aiCodeReviewService.getMetrics().isEnabled === true },
   });
 });
 
@@ -252,7 +280,7 @@ connectStore()
   // not to start: see `accounts.start`.
   .then(() =>
     accounts.start(process.env, { forgotten: interviewRoutes.forgetHere }).catch((error) => {
-      throw new Error(`accounts could not be started: ${error.message}`);
+      throw new Error(`accounts could not be started: ${said(error)}`);
     })
   )
   // With accounts, an interview can be somebody's, and is then kept in the database.
@@ -265,7 +293,13 @@ connectStore()
   server.listen(PORT, '0.0.0.0', () => {
       console.log(`🚀 Server running on port ${PORT}`);
       console.log(`📡 Socket.IO server ready for connections`);
-      console.log(`🌍 Environment: ${process.env.NODE_ENV || 'production'}`);
+      console.log(`🌍 Environment: ${environment}`);
+      if (isUsableToken(process.env.METRICS_TOKEN)) {
+        console.log('📊 /metrics and /health/detailed answer to METRICS_TOKEN');
+      } else {
+        const why = process.env.METRICS_TOKEN ? 'METRICS_TOKEN is too short to be a secret' : 'METRICS_TOKEN is not set';
+        console.log(`📊 /metrics and /health/detailed are off: ${why}`);
+      }
       console.log(`🤖 AI Code Review: ${aiCodeReviewService.getMetrics().isEnabled ? 'Enabled' : 'Disabled'}`);
   });
   })
@@ -301,20 +335,20 @@ async function stop(why, code = 0) {
     io.disconnectSockets(true);
   } catch (error) {
     // Whatever went wrong letting people go, their rooms are still written.
-    console.error('Closing the connections did not go cleanly:', error.message);
+    console.error('Closing the connections did not go cleanly:', said(error));
   }
   try {
     const saved = await otRooms.saveAll();
     console.log(`💾 ${saved} open room(s) saved`);
   } catch (error) {
-    console.error('Saving the open rooms did not go cleanly:', error.message);
+    console.error('Saving the open rooms did not go cleanly:', said(error));
   }
   try {
     const kept = await keptRecordings.saveAll();
     if (kept) console.log(`💾 ${kept} recording(s) saved`);
     await accounts.stop();
   } catch (error) {
-    console.error('Closing the database did not go cleanly:', error.message);
+    console.error('Closing the database did not go cleanly:', said(error));
   } finally {
     process.exit(code);
   }

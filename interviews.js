@@ -57,14 +57,35 @@ const { TTL_SECONDS } = otStore;
 const HOST_IDLE_MS = 60 * 60 * 1000;
 
 /**
+ * How many interviews one caller may create in an hour. The limit itself is
+ * applied where requests arrive (`interview-routes.js`); the figure is here
+ * because the next one is worked out from it.
+ */
+const CREATED_AN_HOUR = 120;
+
+/**
  * How many interviews this process will hold at once.
  *
  * Each is a few hundred bytes, so the number is not about memory in the
- * ordinary case. It is about the unordinary one: creating an interview needs
- * no login, and without a ceiling that is an endpoint that grows a map for as
- * long as somebody cares to call it.
+ * ordinary case: all of them at once is a few megabytes. It is about the
+ * unordinary one: creating an interview needs no login, and without a
+ * ceiling that is an endpoint that grows a map for as long as somebody cares
+ * to call it.
+ *
+ * It has to be more than one caller can reach, or one caller can stop
+ * everybody creating interviews. An interview is held for TTL_SECONDS, a
+ * week, and nothing unused is let go of sooner: one made today for an
+ * interview next Tuesday looks exactly like one made to fill the map. So at
+ * CREATED_AN_HOUR, one caller can be holding 120 x 24 x 7 = 20,160 at any
+ * moment. This used to be 5,000, which the same caller reached in under two
+ * days, and from then on nobody could create one. `interviews.test.js`
+ * checks this figure against the other two, so that changing either one
+ * without this one fails there.
+ *
+ * It bounds one caller, and not a crowd of them: enough addresses still fill
+ * it, and that is for whatever stands in front of this server to stop.
  */
-const MAX_IN_MEMORY = 5000;
+const MAX_IN_MEMORY = 25000;
 
 /**
  * How often a host's "last seen" is written to the store.
@@ -576,4 +597,7 @@ module.exports = {
   isLanguage,
   HOST_IDLE_MS,
   HOST_CHANGED,
+  CREATED_AN_HOUR,
+  MAX_IN_MEMORY,
+  TTL_SECONDS,
 };

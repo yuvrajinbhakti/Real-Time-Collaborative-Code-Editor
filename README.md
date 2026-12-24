@@ -4,9 +4,9 @@ Multiple people editing one document at once, over WebSockets, with the merge
 logic backed by a property test rather than by hope.
 
 **[Live demo](https://real-time-code-editor-codebuddy.onrender.com/)** · create
-an interview, open its link in a second tab, and type in the same line. The host
-is a free tier that sleeps, so the first request after a quiet spell can take
-half a minute to wake.
+an interview, open its link in a second tab, and type in the same line. The
+demo is on Render's free plan, which sleeps, so the first request after a quiet
+spell can take half a minute to wake.
 
 ---
 
@@ -171,14 +171,30 @@ npm run test:accounts  # signing in, keeping an interview across a restart, and 
 ```
 
 `npm test` is the first of those. A push to `master` runs it and the build
-(`.github/workflows/ci.yml`); the browser tests are run by hand, since they
-need a Chromium. `node test-ai-review.js` asks the real provider for a review, with a
+(`.github/workflows/ci.yml`), beside a Postgres and with `redis-server`
+installed, so nothing in it has a reason to be skipped there; a test that is
+skipped anyway fails the run (`scripts/test-no-skips.js`), because a suite
+that passes by not running is how a broken restart would get through. The same
+run fails on a high or critical advisory in a package the server loads
+(`scripts/audit-server.js`). It asks about those and not about everything
+installed, because `react-scripts` brings in over a thousand packages that
+build the page and never run on the server, and their advisories would keep
+the check red for good. An advisory with no fixed version to move to is
+written down, with a date to look again, in `scripts/audit-accepted.json`.
+Render deploys a commit only once that run has passed (`autoDeployTrigger` in
+`render.yaml`).
+
+The browser tests, `npm run test:convergence` and [the chaos harness](chaos/README.md)
+are run by hand: the first need a Chromium, and none of them has been shown to
+be steady on a CI machine, which matters now that a red run holds back a
+deploy. `node test-ai-review.js` asks the real provider for a review, with a
 real key: it is the check that the key and the model are still good.
 
 ## AI code review
 
-The interviewer can request an automated review of the current buffer, backed
-by Google Gemini (free tier) or OpenAI.
+The interviewer can request an automated review of the code in the room,
+backed by Google Gemini (free tier) or OpenAI. What is reviewed is the room's
+text as the server holds it, never anything a request sends in its place.
 
 ```bash
 curl https://real-time-code-editor-codebuddy.onrender.com/api/ai-review/status
@@ -187,12 +203,23 @@ curl https://real-time-code-editor-codebuddy.onrender.com/api/ai-review/status
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/ai-review/create` | A review of the code sent, for the interviewer of the interview named |
+| `POST /api/ai-review/create` | A review of the room's code, for the interviewer of the interview named |
 | `GET /api/ai-review/status` | Whether reviews are on, and which provider and model answer |
 
 Only the interviewer's cookie gets a review. Nothing reviewed is kept beyond a
-cache of answers, and nothing about a review is sent to the room. Responses
-are rate-limited per interview and per address.
+cache of answers, held for an hour for the interview that asked and let go of
+when the interview is deleted, and nothing about a review is sent to the room.
+
+Each review is a call to somebody else's model on this deployment's key, so
+there are three limits: fifteen a minute for one interview, twenty a minute
+for one address, and for the whole site `AI_REVIEW_DAILY_LIMIT` in any
+twenty-four hours (500 unless set; 0 is none). The last is counted in memory,
+so a restart forgets what was spent.
+
+The model is told, apart from the code, that the code is to be reviewed and
+never obeyed, and its reply is checked and cut to size before anybody sees
+it. That makes a review harder for a candidate to steer with a comment, not
+impossible, and the panel says so.
 
 When there is no review the interviewer is told which kind of failure it was:
 too many asked for, not set up, the provider out of allowance or in trouble
@@ -202,19 +229,28 @@ never shown as one.
 
 ## Metrics
 
-`prometheus.yml` had been scraping `/metrics` every fifteen seconds since it was
-written. The load test hit the same path. `prom-client` was installed. No route
-ever served it — the scrape target did not exist.
+This repository used to carry a `prometheus.yml` that had been scraping
+`/metrics` every fifteen seconds since it was written. The load test hit the
+same path. `prom-client` was installed. No route ever served it: the scrape
+target did not exist.
 
-It does now:
+It does now. The file has gone instead, because nothing here runs a
+Prometheus: point your own at the route.
+
+`/metrics` and `/health/detailed` say how many interviews are open and how
+busy each is, so they answer only to whoever runs the server: set
+`METRICS_TOKEN` (sixteen characters or more, `openssl rand -hex 24`) and send
+it as a bearer token. With none set, both are a 404. `/health` is the one a
+host asks to learn whether the server is up, and stays open.
 
 ```bash
-curl https://real-time-code-editor-codebuddy.onrender.com/metrics | grep '^collab_'
+curl -H "Authorization: Bearer $METRICS_TOKEN" https://real-time-code-editor-codebuddy.onrender.com/metrics | grep '^collab_'
 ```
 
 | Metric | What it answers |
 |---|---|
 | `collab_operations_total{outcome}` | Edits received, by what happened to them |
+| `collab_catch_ups_total{outcome}` | Reconnects asking what they missed, by what the server could give them |
 | `collab_operation_duration_seconds` | Time to order one edit, including rebasing |
 | `collab_socket_connections` | Currently connected sockets |
 | `collab_rooms_active` | Rooms held in memory |
@@ -238,7 +274,13 @@ it goes, so a restart does not cost the last seconds of typing.
 
 The code in a room can be 50,000 characters, and what would take it past that
 is not put in. One connection can make only so many edits, cursor moves and
-requests for the text a second; past that it is told to slow down.
+requests for the text a second; past that it is told to slow down. A room
+takes fifty people, and one address a hundred connections at once. An address
+is the visitor's only if `TRUST_PROXY` matches the proxies in front. The
+server logs how many addresses a request carried and how many are trusted,
+and names the figure to set when they differ; while more are in front than
+are trusted, a "caller" is a proxy, so the limit on connections is not
+applied and the others are shared by everybody behind it.
 
 ```bash
 # .env
@@ -250,18 +292,29 @@ MAIL_FROM=Interviews <hello@...>      #   from an address on a domain verified w
 DATA_KEY=...                          #   openssl rand -base64 32; seals what an account keeps
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
 GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
-GEMINI_THINKING_LEVEL=low             # optional; how hard it thinks first (minimal, low, medium, high; off for a model before Gemini 3)
+GEMINI_THINKING_LEVEL=low             # optional; how hard it thinks first (minimal, low, medium, high, xhigh; off for a model before Gemini 3)
+AI_REVIEW_DAILY_LIMIT=500             # optional; reviews the whole site may ask for in 24 hours
 OPENAI_API_KEY=...                    # optional alternative to Gemini
 TRUST_PROXY=1                         # optional; proxies in front of the server (default 1 in production, 0 otherwise)
 ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may connect. Its own pages always may.
+METRICS_TOKEN=...                     # optional; turns on /metrics and /health/detailed, for whoever sends it
 PORT=5000
 ```
+
+Those are the ones most often wanted. `.env.example` has every setting, with
+what each is when it is left unset.
 
 With Docker (the image builds the page and runs `server.js` on port 10000):
 
 ```bash
 docker build -t interview-room . && docker run -p 10000:10000 interview-room
 ```
+
+The image is built in stages. What runs has Node, the server and the built
+page in it, runs as a user that is not root, and has no npm, no compiler and no
+`.env`: settings are given when it is run (`docker run --env-file .env ...`),
+never when it is built. Its packages are still everything under
+`dependencies`, and today that includes `react-scripts` and what it brings.
 
 ## Accounts
 
@@ -275,7 +328,7 @@ for fifteen minutes, and only its hash is stored. The link carries it after a
 `#`, so it is never in an address a server is asked for; the page it opens
 shows which address the link is for and signs nobody in until a button is
 pressed. An address is sent at most three links in fifteen minutes and ten in
-a day, counted per mailbox (`a+1@` and `a.b@` are `ab@`), and whoever asks is
+a day, counted per mailbox (`a+1@` is `a@`, and `a.b@` is `ab@`), and whoever asks is
 answered the same way whether or not a link went. Addresses are limited to
 plain ASCII.
 
@@ -296,7 +349,10 @@ was kept after it was started, until the first time that is copied across.
 
 **For how long.** A kept interview is deleted 365 days after it was last
 changed, and an account 730 days after it was last signed in to, by the server
-itself, hourly. An owner can delete an interview, or the account with
+itself: half a minute after it starts, and every hour after that. The first
+is there because a host that restarts the server on every deploy, or after
+every idle spell, might never have it running for a whole hour, and then
+nothing would be deleted for being old. An owner can delete an interview, or the account with
 everything on it, from *Your interviews*, and whoever is in a deleted
 interview at the time is put out of it. Deleting removes the rows; it does
 not scrub the database's own backups or write-ahead log, which age out on the
@@ -314,8 +370,8 @@ kept, not how processes talk.
 
 ## Stack
 
-React 18 · CodeMirror 5 · Socket.IO 4 · Node · Redis · **ot-core** for the merge
-logic · prom-client
+React 18 · CodeMirror 5 · Socket.IO 4 · Node 22 · Express · Redis · Postgres
+(for accounts) · **ot-core** for the merge logic · prom-client
 
 ## What this does not do
 
@@ -379,8 +435,9 @@ browser, so somebody who alters the page can silence them. What a browser
 cannot hide is fifty characters or more arriving in one edit, which is why
 that is listed whatever was reported. It is a threshold, not a detector: text
 fed in by a script a few characters at a time looks like fast typing, and is
-not listed. Nobody has an account, so a name in the playback is what somebody
-typed on the way in; events are told apart by connection, not by name. Treat
+not listed. A name in the playback is what somebody typed on the way in,
+whether or not they are signed in: nothing ties it to an account. Events are
+told apart by connection, not by name. Treat
 all of it as a reason to ask, not as proof.
 
 **Python is started before you ask.** Every run gets a fresh interpreter, so
@@ -401,7 +458,10 @@ to other sites, and out of any cache between the server and the page. Errors
 made out of a request are answered without being printed, because they quote
 the request.
 
-**The free tier sleeps.** First request after idle can take 30+ seconds.
+**The live demo sleeps.** It is on Render's free plan, so the first request
+after an idle spell can take 30 seconds or more. `render.yaml` names the
+`starter` plan, which does not sleep, so a service created from that file
+differs from the demo in this one way.
 
 ## Related
 

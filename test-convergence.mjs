@@ -40,13 +40,16 @@ function connect(username) {
       socket.emit('ot-sync', { roomId: ROOM });
     });
 
-    socket.on('ot-init', ({ document, revision }) => {
+    // The epoch says which life of the room this text is from, and goes back
+    // with every edit: one written to a room the server has since let go of
+    // and opened again is refused, not applied to the new one.
+    socket.on('ot-init', ({ document, revision, epoch }) => {
       clearTimeout(failed);
       const client = new Client({
         id: socket.id,
         document,
         revision,
-        send: (message) => socket.emit('ot-op', { roomId: ROOM, message }),
+        send: (message) => socket.emit('ot-op', { roomId: ROOM, message, epoch }),
         onError: (e) => console.error(`  [${username}] ${e.code}: ${e.reason}`),
       });
       socket.on('ot-op', (m) => client.receive(m));

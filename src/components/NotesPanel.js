@@ -254,8 +254,7 @@ const NotesPanel = ({ roomId, shown, question, language, onHide }) => {
                         </div>
                     </div>
 
-                    {/* Not a <footer>: App.css pins every one of those to the bottom of the window. */}
-                    <div className="iv-notesFoot">
+                    <footer className="iv-notesFoot">
                         {/* Announced only when it is bad news: "Saved" after
                             every pause would be read out all interview long. */}
                         <span className={`iv-notesStatus is-${status}`} role={UNSAVED.has(status) ? 'alert' : undefined}>
@@ -264,7 +263,7 @@ const NotesPanel = ({ roomId, shown, question, language, onHide }) => {
                         <button className="iv-button" onClick={copySummary}>
                             Copy summary
                         </button>
-                    </div>
+                    </footer>
                 </>
             )}
         </aside>

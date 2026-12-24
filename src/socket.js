@@ -25,7 +25,7 @@ function backendOrigin() {
     return isDevServer ? 'http://localhost:5000' : origin;
 }
 
-export const initSocket = async () => {
+export const initSocket = () => {
     const options = {
         'force new connection': true,
         reconnectionAttempts: Infinity,

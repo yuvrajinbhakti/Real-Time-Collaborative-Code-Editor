@@ -2,9 +2,6 @@ const ACTIONS = {
     JOIN: 'join',
     JOINED: 'joined',
     DISCONNECTED: 'disconnected',
-    LEAVE: 'leave',
-    AI_REVIEW_CREATED: 'ai_review_created',
-    REVIEW_COMMENT_ADDED: 'review_comment_added',
 
     // Operational transform. Clients send edits, not documents.
     //
@@ -12,12 +9,18 @@ const ACTIONS = {
     // which meant concurrent edits overwrote each other rather than merging and
     // a joiner had to be sent the text by a peer. They are gone; the server owns
     // the document now. See ot-rooms.js.
+    //
+    // `epoch` names one life of a room on the server: a room that is let go
+    // of and opened again is a new history whose revisions start over, so a
+    // revision means something only together with the epoch it was counted
+    // in. The server says which it is with the text, and a client says it
+    // back with everything it sends about that text.
     SYNC: 'ot-sync', // client -> server: I am ready, send me the document
-    INIT: 'ot-init', // server -> client: the document and its revision
-    OPERATION: 'ot-op', // client -> server, and server -> everyone else
+    INIT: 'ot-init', // server -> client: the document, its revision and the room's epoch
+    OPERATION: 'ot-op', // client -> server, with the epoch, and server -> everyone else
     ACK: 'ot-ack', // server -> author: your edit landed, at this revision
-    RESYNC: 'ot-resync', // client -> server: I am at revision N, what did I miss?
-    MISSED: 'ot-missed', // server -> client: the operations after N, so it can rebase what it was holding
+    RESYNC: 'ot-resync', // client -> server: I am at revision N of this epoch, what did I miss?
+    MISSED: 'ot-missed', // server -> client: the operations after N, and the epoch, so it can rebase what it was holding
     OT_ERROR: 'ot-error', // server -> client: rejected, with a reason
     CURSOR: 'ot-cursor', // presence, deliberately off the operation channel
 

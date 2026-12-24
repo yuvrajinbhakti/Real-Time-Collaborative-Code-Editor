@@ -133,8 +133,7 @@ const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose, retur
                     </div>
                 )}
 
-                {/* Not a <footer>: App.css pins every one of those to the bottom of the window. */}
-                <div className="iv-dialogFoot">
+                <footer className="iv-dialogFoot">
                     <label className="iv-check">
                         <input
                             type="checkbox"
@@ -163,7 +162,7 @@ const QuestionPicker = ({ roomId, current, isUntouched, onChoose, onClose, retur
                             Use this question
                         </button>
                     </div>
-                </div>
+                </footer>
             </div>
         </div>
     );

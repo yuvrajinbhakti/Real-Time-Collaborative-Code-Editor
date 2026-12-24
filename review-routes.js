@@ -13,12 +13,23 @@
  * What is left is the interviewer's alone, as the button for it is: a
  * candidate is being assessed on this code, and a review of it is not theirs
  * to ask for. The server asks the cookie, whatever the page showed.
+ *
+ * ## What is reviewed
+ *
+ * The code in the room, as this server holds it, and never anything the
+ * request carries. The page used to send the code along, and the server
+ * reviewed whatever arrived: fifty thousand characters of anything at all,
+ * put to somebody else's model on this deployment's key, for anybody who had
+ * created an interview, which is anybody. Reviewing the room's own text makes
+ * this a review of an interview and nothing else.
  */
 
 const rateLimit = require('express-rate-limit');
 const interviews = require('./interviews');
 const hostCookie = require('./host-cookie');
-const { hostOnly } = require('./interview-routes');
+const { hostOnly, onForget } = require('./interview-routes');
+const otRooms = require('./ot-rooms');
+const { callerKey } = require('./address-key');
 const { MAX_REVIEWED_CODE } = require('./src/limits');
 const { DEFAULT_LANGUAGE } = require('./src/languages');
 
@@ -26,14 +37,18 @@ const { DEFAULT_LANGUAGE } = require('./src/languages');
 const ANALYSIS_TYPES = ['bugs', 'security', 'performance', 'style', 'maintainability'];
 
 // Each review is a call to somebody else's model, on this deployment's key.
-// The service has a limit of its own, per interview; this one is per address,
-// so that one address with many interviews is held to it as well.
+// The service has two limits of its own, per interview and for the whole site
+// in a day (`checkRateLimit` there); this one is per caller, so that one
+// caller with many interviews is held to it as well. It is here and not with
+// the other two because it counts requests, whoever they are from, before
+// anybody is asked who they are.
 const asking = () =>
   rateLimit({
     windowMs: 60 * 1000,
     max: 20,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: callerKey,
     message: { success: false, message: 'Too many reviews asked for. Try again shortly.' },
   });
 
@@ -46,6 +61,7 @@ const refuse = (res, status, message) => res.status(status).json({ success: fals
  */
 const WHY_NOT = {
   'rate-limited': [429, 'Too many reviews asked for. Try again shortly.'],
+  'budget-spent': [503, 'This site has made as many AI reviews as it may in a day. Try again later.'],
   disabled: [503, 'AI review is not set up on this server.'],
   'provider-busy': [503, 'The AI provider is not taking more requests for now: its allowance is used up. Try again later.'],
   'provider-down': [503, 'The AI provider is having trouble. Try again shortly.'],
@@ -55,10 +71,18 @@ const WHY_NOT = {
   unknown: [500, 'The review could not be made.'],
 };
 
+const NOT_OPEN = 'The interview is not open, so there is no code to review. Open it and try again.';
+const NO_CODE = 'There is no code to review yet.';
+
 function attach(app, reviewer) {
+  // A review quotes the code it is of, so it goes when the interview does.
+  onForget((roomId) => reviewer.forget?.(roomId));
+
   app.post('/api/ai-review/create', asking(), async (req, res) => {
     try {
-      const { roomId, code, language, analysisTypes } = req.body ?? {};
+      // `code` is not read, whatever the request has under that name: see
+      // "What is reviewed", at the top.
+      const { roomId, language, analysisTypes } = req.body ?? {};
 
       // Before anything in the body is acted on. The cookie is SameSite=Strict
       // already; this is the same rule for a browser that does not apply it.
@@ -68,16 +92,23 @@ function attach(app, reviewer) {
       }
       if (!(await hostOnly(req, res, 'Only the interviewer can ask for a review.', roomId))) return;
 
-      if (typeof code !== 'string') {
-        refuse(res, 400, 'Code is required');
+      // Only a room somebody is in, or was a moment ago, has its text here.
+      // One that is not is not opened for this: the interviewer asking has
+      // it open, so not finding it means it is open somewhere else.
+      const open = otRooms.snapshot(roomId);
+      if (!open) {
+        refuse(res, 409, NOT_OPEN);
         return;
       }
+      const code = open.document;
+      // Refused whole and never cut to fit: a review of half the code would
+      // be shown as a review of the code.
       if (code.length > MAX_REVIEWED_CODE) {
         refuse(res, 400, `Code too large. Maximum ${MAX_REVIEWED_CODE.toLocaleString('en')} characters allowed.`);
         return;
       }
       if (code.trim().length === 0) {
-        refuse(res, 400, 'Code is required');
+        refuse(res, 400, NO_CODE);
         return;
       }
 

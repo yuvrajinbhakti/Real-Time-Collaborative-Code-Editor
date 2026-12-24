@@ -246,3 +246,31 @@ test('the last run is remembered for whoever joins next', async () => {
   await interviews.rememberRun(roomId, { by: 'alice', output: 'hi\n' });
   assert.deepEqual(await interviews.lastRunOf(roomId), { by: 'alice', output: 'hi\n' });
 });
+
+test('one caller creating as fast as is allowed, for as long as an interview lasts, cannot fill the space they are held in', async () => {
+  const interviews = fresh();
+  const anHour = 60 * MINUTE;
+  const lifetimeInHours = (interviews.TTL_SECONDS * 1000) / anHour;
+  const mostOneCallerHolds = interviews.CREATED_AN_HOUR * lifetimeInHours;
+  // The arithmetic the ceiling is chosen by. Raising the rate, or keeping
+  // interviews longer, without raising the ceiling fails here.
+  assert.ok(interviews.MAX_IN_MEMORY > mostOneCallerHolds, `${interviews.MAX_IN_MEMORY} is within reach of ${mostOneCallerHolds}`);
+
+  // And done, not only worked out: the whole allowance, hour after hour, for a week.
+  const start = 1_000_000;
+  const apart = anHour / interviews.CREATED_AN_HOUR;
+  for (let made = 0; made < mostOneCallerHolds; made += 1) {
+    assert.ok(await interviews.create(start + made * apart), `refused after ${made}`);
+  }
+  const someoneElse = await interviews.create(start + mostOneCallerHolds * apart);
+  assert.ok(someoneElse, 'nobody else could create an interview');
+  assert.equal((await interviews.find(someoneElse.roomId)).roomId, someoneElse.roomId);
+});
+
+test('there is still a ceiling, and what is past its week makes room under it', async () => {
+  const interviews = fresh();
+  const start = 1_000_000;
+  for (let made = 0; made < interviews.MAX_IN_MEMORY; made += 1) await interviews.create(start);
+  assert.equal(await interviews.create(start + MINUTE), null);
+  assert.ok(await interviews.create(start + interviews.TTL_SECONDS * 1000 + MINUTE));
+});

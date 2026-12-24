@@ -6,9 +6,16 @@ services:
     region: oregon
     branch: master
     buildCommand: npm ci --legacy-peer-deps && npm run build:react
-    startCommand: npm run start:ai
+    # Node itself, not `npm run`. A deploy stops the old process with SIGTERM,
+    # and server.js answers that by writing every open room before it goes.
+    # Started through npm there is npm and a shell in between, and whether the
+    # signal gets past them is theirs to decide.
+    startCommand: node server.js
     healthCheckPath: /health
-    autoDeploy: true
+    # Only a commit whose checks passed (.github/workflows/ci.yml) is deployed.
+    # `autoDeploy: true`, which this replaces, deployed every commit to master
+    # whether or not its tests had failed.
+    autoDeployTrigger: checksPass
     env:
       # Pinned, not a floor. `engines.node: ">=18"` let Render resolve to the
       # newest Node (26), whose npm validates the lockfile against every
@@ -69,7 +76,6 @@ services:
         # skipped one leaves production silently running last week's protocol.
         # `test*`, `debug*` and `fix*` are still excluded below.
         - "*.js"
-        - config/**
         - services/**
         - build/**
       ignoredPaths:
@@ -78,6 +84,5 @@ services:
         - "debug*"
         - "fix*"
         - "Dockerfile*"
-        - logs/**
         - node_modules/**
         - .git/** 

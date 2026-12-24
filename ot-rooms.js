@@ -48,13 +48,15 @@
  */
 let Server = null;
 let loading = null;
+const crypto = require('node:crypto');
 const store = require('./ot-store');
 const { LANGUAGES, DEFAULT_LANGUAGE } = require('./src/languages');
 const { MAX_DOCUMENT } = require('./src/limits');
 
-function init(redisService = null, { lingerMs: linger } = {}) {
+function init(redisService = null, { lingerMs: linger, saveRetryMs: retries } = {}) {
   store.use(redisService);
   if (Number.isFinite(linger) && linger >= 0) lingerMs = linger;
+  if (Array.isArray(retries) && retries.every((wait) => Number.isFinite(wait) && wait >= 0)) saveRetryMs = retries;
   if (!loading) loading = import('ot-core/server').then((m) => { Server = m.Server; });
   return loading;
 }
@@ -72,6 +74,20 @@ function init(redisService = null, { lingerMs: linger } = {}) {
  * more than a client can fall behind without the socket having died.
  */
 const RETAIN = 500;
+
+/**
+ * How much text that history may hold, in the units a string is measured in.
+ *
+ * Five hundred operations is a count, and an operation can carry as much text
+ * as a room may hold: pasting a full document and deleting it again, over and
+ * over, kept two hundred and fifty copies of it for as long as the room was
+ * open. Typing does not come near this. Past it the oldest go first, and
+ * whoever was that far behind is told to rejoin, as they are past RETAIN.
+ */
+const RETAIN_CHARS = 20 * MAX_DOCUMENT;
+
+/** The most of a refusal's reason that is sent back: the library quotes what it was sent. */
+const MAX_REASON = 200;
 
 /**
  * The most operations one catch-up will return.
@@ -118,8 +134,11 @@ let lingerMs = 10 * 60 * 1000;
 /** How many more times that long an empty room is held when it could not be written: see `leave`. */
 const LINGER_RETRIES = 3;
 
-/** @type {Map<string, { server: Server, sockets: Set<string>, cursors: Map<string, object> }>} */
+/** @type {Map<string, { server: Server, epoch: string, sockets: Set<string>, cursors: Map<string, object> }>} */
 const rooms = new Map();
+
+/** A position in a document, or a revision of one. */
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 // What a new room opens with unless its caller says otherwise: the starter for
 // the language a room starts in. Shared with the browser, which needs to
@@ -159,10 +178,26 @@ async function ensure(roomId, starter = STARTER) {
       server: new Server(
         saved ? { document: saved.document, revision: saved.revision } : { document: starter }
       ),
+      // Which life of the room this is. A revision is only a count, and a
+      // room that is let go of and opened again counts from where its saved
+      // text was, or from nought: somebody still holding revision 40 of the
+      // room as it was would be caught up with, and write into, a history
+      // that is not the one they have. So each time a room is built here it
+      // is given a name nobody could guess or reuse, every client is told it
+      // with the text, and anything that arrives under another is answered
+      // with the text whole. Not kept in the store: what was typed and never
+      // written is exactly what a stored name would claim was still there.
+      epoch: crypto.randomBytes(12).toString('base64url'),
       sockets: new Set(),
       cursors: new Map(),
+      // How much text the history is holding: see RETAIN_CHARS.
+      historyChars: 0,
       dirty: false,
       saveTimer: null,
+      // How many writes in a row have failed, and whether the timer above is
+      // waiting to try one again: see `retrySave`.
+      failed: 0,
+      retrying: false,
       lingerTimer: null,
     };
     // Re-check: an await happened, and a concurrent caller may have won.
@@ -230,7 +265,7 @@ async function join(roomId, socketId, username, starter) {
   if (username) store.recordParticipant(roomId, username);
 
   const { document, revision } = it.server.snapshot();
-  return { document, revision, recent, cursors: cursorsFor(it, socketId) };
+  return { document, revision, epoch: it.epoch, recent, cursors: cursorsFor(it, socketId) };
 }
 
 /** This socket is using the room, so the room is not on its way out. */
@@ -248,53 +283,111 @@ function cursorsFor(it, socketId) {
 }
 
 /**
+ * A client's message with nothing in it but what a message is made of.
+ *
+ * The library checks the fields it knows and keeps the object it was handed:
+ * in the room's history, in what everybody else is sent, and in what a
+ * reconnecting client is caught up with. So an edit that deleted nothing and
+ * carried four hundred thousand characters in a field of its own invention
+ * was a valid edit, and five hundred of them were two hundred megabytes held
+ * by one room whose text was a hundred characters long. What goes to the
+ * library is built here, from the fields by name, and the client's own object
+ * goes no further than this.
+ *
+ * What is in those fields is still the library's to judge.
+ */
+function onlyAnEdit(message) {
+  if (message === null || typeof message !== 'object') return message;
+  const { type, revision, seq, op } = message;
+  if (op === null || typeof op !== 'object') return { type, revision, seq, op };
+  return { type, revision, seq, op: { type: op.type, position: op.position, content: op.content, length: op.length } };
+}
+
+/** Let go of history past either limit, oldest first. */
+function compact(it) {
+  const { history } = it.server;
+  let dropping = Math.max(0, history.length - RETAIN);
+  let chars = it.historyChars;
+  for (let i = 0; i < dropping; i++) chars -= history[i].op.content.length;
+  while (chars > RETAIN_CHARS && dropping < history.length) chars -= history[dropping++].op.content.length;
+  if (dropping === 0) return;
+  it.server.compact(it.server.baseRevision + dropping);
+  it.historyChars = chars;
+}
+
+/**
  * An operation from a client.
  *
- * @returns {{ ack: object, broadcast: object | null } | { error: string }}
+ * @param {unknown} epoch  which life of the room the client says it is writing to
+ * @returns {{ ack: object, broadcast: object | null } | { error: string, code?: string }}
  *   `broadcast` is null when nothing changed — a duplicate resend, or an edit a
  *   concurrent delete cancelled out entirely. Send `broadcast` to the room
  *   first, then `ack` to the author.
  */
-function operation(roomId, socketId, message) {
+function operation(roomId, socketId, message, epoch) {
   const it = existing(roomId);
   if (!it) {
     // An operation for a room this process has never opened. The client is out
     // of step — it is writing against a revision nobody has — so it is told, and
     // the server carries on.
-    return { error: `room ${roomId} has not been opened; sync first` };
+    return { error: 'the room has not been opened; sync first' };
   }
+  // Written to the room as it was before it was let go of and opened again,
+  // or by something that never asked which room this is. Its revision is a
+  // number in another history, so it is not applied: see `epoch`, in `ensure`.
+  if (epoch !== it.epoch) {
+    return { error: 'the room has been opened again since this was written; sync first', code: 'wrong-epoch' };
+  }
+  const edit = onlyAnEdit(message);
   // Checked here because nothing else will: the library orders edits and has
   // no opinion on how much text there should be. Measured before rebasing,
   // which moves an insertion and never lengthens it.
-  const adding = message?.op?.type === 'insert' ? message.op.content : '';
+  const adding = edit?.op?.type === 'insert' ? edit.op.content : '';
   if (typeof adding === 'string' && it.server.document.length + adding.length > MAX_DOCUMENT) {
     return { error: 'the document is as long as it may be' };
   }
+  // An editor ends a line with a line feed and never sends one of these. One
+  // that is sent is a character here and a line break, or nothing, in every
+  // editor it reaches, and from then on each of them counts its positions
+  // one off from the room's.
+  if (typeof adding === 'string' && adding.includes('\r')) {
+    return { error: 'an edit cannot carry a carriage return', code: 'carriage-return' };
+  }
   try {
-    const { ack, broadcast } = it.server.receive(socketId, message);
-
-    // Compact against the slowest revision any connected client could still be
-    // holding. Without a per-client revision this is an approximation, so it is
-    // deliberately conservative — dropping history a client still needs turns a
-    // recoverable lag into a forced rejoin.
-    if (it.server.history.length > RETAIN) {
-      it.server.compact(it.server.revision - RETAIN);
-    }
+    const { ack, broadcast } = it.server.receive(socketId, edit);
 
     // Only schedule a save when something actually changed. A duplicate resend
     // or an edit cancelled by a concurrent delete produces no broadcast and no
     // new revision, and saving on those would turn an idle room full of
     // reconnecting clients into a steady write load.
     if (broadcast) {
+      it.historyChars += broadcast.op.content.length;
+      // Compact against the slowest revision any connected client could still be
+      // holding. Without a per-client revision this is an approximation, so it is
+      // deliberately conservative — dropping history a client still needs turns a
+      // recoverable lag into a forced rejoin.
+      compact(it);
       it.dirty = true;
+      // Somebody is typing again, so the next write is the ordinary one, a
+      // moment from now, and not the one that was waiting its turn after a failure.
+      it.failed = 0;
+      if (it.retrying) {
+        clearTimeout(it.saveTimer);
+        it.saveTimer = null;
+        it.retrying = false;
+      }
       scheduleSave(roomId, it);
     }
 
+    // The library says why by quoting what it was sent, at whatever length that was.
+    if (ack.type === 'error' && ack.reason.length > MAX_REASON) {
+      return { ack: { ...ack, reason: `${ack.reason.slice(0, MAX_REASON)}…` }, broadcast };
+    }
     return { ack, broadcast };
   } catch (error) {
     // A malformed or unrebaseable message is the client's problem, not grounds
     // for taking the room down with it.
-    return { error: error.message };
+    return { error: String(error.message).slice(0, MAX_REASON) };
   }
 }
 
@@ -325,12 +418,19 @@ const catchUpSpend = new Map();
  * handed a snapshot. They used not to be counted, so the room could be dropped
  * when everybody else left, under the one person still typing in it.
  *
+ * The same goes for a room that is open and is not the one the client was
+ * in: let go of and opened again since, by this process or after another
+ * one. Its revisions are counts in a different history, and one of them can
+ * be the very number the client holds. The client says which life of the
+ * room it has the text of, and anything but this one is `resync`.
+ *
  * @param {string} roomId
  * @param {string} socketId
  * @param {unknown} revision the client's claim about where it is
- * @returns {{ missed: Array, revision: number, cursors: Array } | { resync: true } | { error: string }}
+ * @param {unknown} epoch    and about which life of the room that was in
+ * @returns {{ missed: Array, revision: number, epoch: string, cursors: Array } | { resync: true } | { error: string }}
  */
-function catchUp(roomId, socketId, revision) {
+function catchUp(roomId, socketId, revision, epoch) {
   const it = existing(roomId);
   if (!it) return { resync: true };
 
@@ -350,6 +450,7 @@ function catchUp(roomId, socketId, revision) {
   if (!Number.isSafeInteger(revision) || revision < 0 || revision > it.server.revision) {
     return { resync: true };
   }
+  if (epoch !== it.epoch) return { resync: true };
 
   const behind = it.server.revision - revision;
   if (behind > CATCH_UP_LIMIT) return { resync: true };
@@ -357,7 +458,7 @@ function catchUp(roomId, socketId, revision) {
   try {
     const missed = behind === 0 ? [] : it.server.since(revision);
     admit(it, socketId);
-    return { missed, revision: it.server.revision, cursors: cursorsFor(it, socketId) };
+    return { missed, revision: it.server.revision, epoch: it.epoch, cursors: cursorsFor(it, socketId) };
   } catch {
     // since() throws once that revision has been compacted away. The client is
     // further behind than the room still remembers, which is exactly what a
@@ -372,13 +473,22 @@ function catchUp(roomId, socketId, revision) {
  *
  * Deliberately not routed through the operation channel: presence is ephemeral,
  * high-frequency and safe to lose, and operations are none of those things.
+ *
+ * What is kept is built here, from the fields by name, for the reason
+ * `onlyAnEdit` gives: it is handed to everybody who arrives, and what a
+ * caller passed in is not this module's to vouch for.
  */
-function cursor(roomId, socketId, { selection, revision, username }) {
+function cursor(roomId, socketId, { selection, revision, username } = {}) {
   const it = existing(roomId);
   // Presence is best effort by construction. A cursor for a room that is not
   // open is not worth an error, and definitely not worth an exception.
   if (!it) return;
-  it.cursors.set(socketId, { selection, revision, username });
+  if (!isCount(selection?.anchor) || !isCount(selection?.head) || !isCount(revision)) return;
+  it.cursors.set(socketId, {
+    selection: { anchor: selection.anchor, head: selection.head },
+    revision,
+    username: typeof username === 'string' ? username : undefined,
+  });
 }
 
 /**
@@ -409,6 +519,7 @@ function leave(roomId, socketId) {
   flushSave(roomId, it);
   if (it.saveTimer) clearTimeout(it.saveTimer);
   it.saveTimer = null;
+  it.retrying = false;
 
   const drop = (triesLeft) => {
     // Somebody may have come back, and gone again, since this was set.
@@ -422,6 +533,9 @@ function leave(roomId, socketId) {
       it.lingerTimer.unref?.();
       return;
     }
+    clearTimeout(it.saveTimer);
+    it.saveTimer = null;
+    it.retrying = false;
     rooms.delete(roomId);
   };
   clearTimeout(it.lingerTimer);
@@ -446,14 +560,44 @@ const SAVE_DEBOUNCE_MS = 2000;
 
 function scheduleSave(roomId, it) {
   if (!store.keeps(roomId) || it.saveTimer) return;
+  saveIn(SAVE_DEBOUNCE_MS, roomId, it);
+}
+
+/** Write a room this long from now, unless it has gone by then. */
+function saveIn(wait, roomId, it) {
   it.saveTimer = setTimeout(() => {
     it.saveTimer = null;
-    flushSave(roomId, it);
-  }, SAVE_DEBOUNCE_MS);
+    it.retrying = false;
+    if (rooms.get(roomId) === it) flushSave(roomId, it);
+  }, wait);
   // Do not hold the process open for a pending save. A process told to stop
   // writes its rooms with `saveAll`; one that is killed loses these seconds,
   // which is better than a server that will not exit.
   it.saveTimer.unref?.();
+}
+
+/**
+ * How long after a write that failed the next is tried, each time it fails
+ * again; after the last of them it is left for the next edit, the last
+ * person leaving, or a stop.
+ *
+ * It used to be left for those from the first failure. A store that blinked
+ * as somebody typed their last line, in a room where people then went on
+ * talking and typed nothing more, left that line in memory alone for as long
+ * as they talked. Spread over four minutes, so that a store that is down
+ * for a while is not asked by every open room every second.
+ */
+let saveRetryMs = [4000, 8000, 16000, 32000, 64000, 128000];
+
+/** A write failed: try again by itself, later each time, a bounded number of times. */
+function retrySave(roomId, it) {
+  // Another write is already due, or there is no longer a room to write.
+  if (it.saveTimer || rooms.get(roomId) !== it) return;
+  const wait = saveRetryMs[it.failed];
+  if (wait === undefined) return;
+  it.failed += 1;
+  it.retrying = true;
+  saveIn(wait, roomId, it);
 }
 
 /** Writes to the store that have not come back yet. */
@@ -472,8 +616,13 @@ function flushSave(roomId, it) {
   const written = store
     .save(roomId, { document, revision })
     .then((kept) => {
-      // Still owed, then: the next edit, the last person leaving or a stop tries again.
-      if (!kept) it.dirty = true;
+      if (kept) {
+        it.failed = 0;
+      } else {
+        // Still owed, then, and tried again without waiting to be asked.
+        it.dirty = true;
+        retrySave(roomId, it);
+      }
       return kept;
     })
     .finally(() => writing.delete(written));
@@ -555,4 +704,4 @@ function stats() {
   }));
 }
 
-module.exports = { init, join, operation, catchUp, cursor, leave, saveAll, resave, occupied, drop, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };
+module.exports = { init, join, operation, catchUp, cursor, leave, saveAll, resave, occupied, drop, document, snapshot, stats, RETAIN, RETAIN_CHARS, CATCH_UP_LIMIT };

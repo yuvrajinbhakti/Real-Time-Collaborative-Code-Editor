@@ -1,6 +1,31 @@
 const Redis = require('ioredis');
-const config = require('../config/environment');
-const logger = require('./logger');
+const { said } = require('../log-line');
+
+/**
+ * Where Redis is, as the deployment said. Read when a connection is made
+ * and not when this file is loaded, so that it is whatever the environment
+ * holds by then.
+ *
+ * No default for the URL: one is only used when the deployment supplied it,
+ * and a made-up localhost URL would be indistinguishable from a real one.
+ */
+const settings = () => ({
+  URL: process.env.REDIS_URL || '',
+  HOST: process.env.REDIS_HOST || 'localhost',
+  PORT: parseInt(process.env.REDIS_PORT, 10) || 6379,
+  PASSWORD: process.env.REDIS_PASSWORD || '',
+  DB: parseInt(process.env.REDIS_DB, 10) || 0,
+});
+
+/** When somebody was last seen, from what was kept of them; nothing, if that cannot be read. */
+function lastSeenIn(kept) {
+  try {
+    const seen = JSON.parse(kept)?.lastSeen;
+    return typeof seen === 'string' ? seen : '';
+  } catch {
+    return '';
+  }
+}
 
 class RedisService {
   constructor() {
@@ -22,8 +47,8 @@ class RedisService {
    * out, so there is exactly one answer to where this connects.
    */
   connectionArgs() {
+    const where = settings();
     const options = {
-      retryDelayOnFailover: 100,
       maxRetriesPerRequest: 3,
       lazyConnect: true,
       keepAlive: 30000,
@@ -31,15 +56,15 @@ class RedisService {
       commandTimeout: 5000,
     };
 
-    if (config.REDIS.URL) {
-      return [config.REDIS.URL, options];
+    if (where.URL) {
+      return [where.URL, options];
     }
 
     return [{
-      host: config.REDIS.HOST,
-      port: config.REDIS.PORT,
-      password: config.REDIS.PASSWORD || undefined,
-      db: config.REDIS.DB,
+      host: where.HOST,
+      port: where.PORT,
+      password: where.PASSWORD || undefined,
+      db: where.DB,
       ...options,
     }];
   }
@@ -48,7 +73,7 @@ class RedisService {
     this.client = new Redis(...this.connectionArgs());
 
     this.client.on('ready', () => {
-      logger.info(this.isConnected === null ? 'Redis client connected' : 'Redis is answering again');
+      console.log(this.isConnected === null ? 'Redis client connected' : 'Redis is answering again');
       this.isConnected = true;
     });
     // ioredis reconnects by itself, for as long as it takes, and says so
@@ -56,8 +81,12 @@ class RedisService {
     // them by calling connect() again: three new clients each time, the old
     // ones left open and still reconnecting on their own. Now it is said once
     // when the connection goes, and once when it is back.
+    //
+    // Why, as well as that: the reason used to be handed to a logger as a
+    // second argument, which that logger dropped, so every one of these lines
+    // ended at its colon.
     const lost = (error) => {
-      if (this.isConnected !== false) logger.error('Redis is not answering:', error?.message ?? 'connection closed');
+      if (this.isConnected !== false) console.error(`Redis is not answering: ${error ? said(error) : 'connection closed'}`);
       this.isConnected = false;
     };
     this.client.on('error', lost);
@@ -65,7 +94,7 @@ class RedisService {
 
     try {
       await this.client.connect();
-      logger.info('Redis service initialized successfully');
+      console.log('Redis service initialized successfully');
       return true;
     } catch {
       // Not given up on: the client goes on trying, and `isConnected` says
@@ -74,15 +103,28 @@ class RedisService {
     }
   }
 
-  // Room management
-  async addUserToRoom(roomId, userId, userData) {
+  /**
+   * Note that somebody used a room, and keep no more than `most` of them:
+   * past that, whoever was seen longest ago goes first. With no limit the
+   * list is one entry for every name anybody ever gave.
+   */
+  async addUserToRoom(roomId, userId, userData, most = Infinity) {
     if (!this.client) return false;
 
     try {
-      await this.client.hset(`room:${roomId}:users`, userId, JSON.stringify(userData));
+      const key = `room:${roomId}:users`;
+      await this.client.hset(key, userId, JSON.stringify(userData));
+      const over = (await this.client.hlen(key)) - most;
+      if (over > 0) {
+        const kept = Object.entries(await this.client.hgetall(key)).map(([name, data]) => [name, lastSeenIn(data)]);
+        kept.sort((a, b) => a[1].localeCompare(b[1]));
+        // Never the one just written, whatever the clocks say.
+        const oldest = kept.map(([name]) => name).filter((name) => name !== userId).slice(0, over);
+        if (oldest.length > 0) await this.client.hdel(key, ...oldest);
+      }
       return true;
     } catch (error) {
-      logger.error('Failed to add user to room:', error.message);
+      console.error(`Failed to add user to room: ${said(error)}`);
       return false;
     }
   }
@@ -92,12 +134,10 @@ class RedisService {
 
     try {
       const users = await this.client.hgetall(`room:${roomId}:users`);
-      return Object.entries(users).map(([userId, userData]) => ({
-        userId,
-        ...JSON.parse(userData)
-      }));
+      // One that cannot be read is one name without a time, not a reason to show nobody.
+      return Object.entries(users).map(([userId, userData]) => ({ userId, lastSeen: lastSeenIn(userData) || undefined }));
     } catch (error) {
-      logger.error('Failed to get room users:', error.message);
+      console.error(`Failed to get room users: ${said(error)}`);
       return [];
     }
   }
@@ -110,7 +150,7 @@ class RedisService {
       await this.client.setex(key, expireInSeconds, value);
       return true;
     } catch (error) {
-      logger.error('Redis setWithExpiration failed:', error.message);
+      console.error(`Redis setWithExpiration failed: ${said(error)}`);
       return false;
     }
   }

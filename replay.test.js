@@ -278,3 +278,150 @@ test('times read the way a clock and a person say them', () => {
   assert.equal(span(120000), '2 min');
   assert.equal(span(125000), '2 min 5 s');
 });
+
+/** Where character number `position` starts, found the way it used to be: by walking there from the top. */
+function walkedTo(text, position) {
+  let index = 0;
+  for (let seen = 0; seen < position; seen++) {
+    if (index >= text.length) return null;
+    const high = text.charCodeAt(index) >= 0xd800 && text.charCodeAt(index) <= 0xdbff;
+    const low = text.charCodeAt(index + 1) >= 0xdc00 && text.charCodeAt(index + 1) <= 0xdfff;
+    index += high && low ? 2 : 1;
+  }
+  return index;
+}
+
+/** A recording played the slow way, one walk from the top for each edit: every text, and what each edit touched. */
+function walked({ base, events }) {
+  const frames = [{ text: base, touched: null }];
+  let text = base;
+  let touched = null;
+  for (const event of events) {
+    if (event.kind === 'snapshot') {
+      text = event.text;
+      touched = { from: 0, to: 0 };
+    } else if (event.kind === 'insert') {
+      const from = walkedTo(text, event.position);
+      text = text.slice(0, from) + event.text + text.slice(from);
+      touched = { from, to: from + event.text.length };
+    } else if (event.kind === 'delete') {
+      const from = walkedTo(text, event.position);
+      const end = walkedTo(text, event.position + event.length);
+      text = text.slice(0, from) + text.slice(end);
+      touched = { from, to: from };
+    }
+    frames.push({ text, touched });
+  }
+  return frames;
+}
+
+const charactersIn = (text) => Array.from(text).length;
+
+test('wide characters, halves of them and halves that meet are found where walking from the top finds them', () => {
+  const HIGH = '\uD83D';
+  const LOW = '\uDE00';
+  // Halves on their own are not anything an editor sends. A recording is
+  // still only a file, and what is in it is played as it always was.
+  const pieces = ['a', 'xyz', '😀', '🎉🎉', HIGH, LOW, `${LOW}${HIGH}`, `b${HIGH}`, `${LOW}c`, '\n', `é${'😀'.repeat(40)}é`];
+  for (const seed0 of [3, 11, 2024]) {
+    let seed = seed0;
+    const random = (below) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % below;
+    };
+    const base = `start${HIGH}😀${LOW}`;
+    const events = [];
+    let text = base;
+    for (let i = 0; i < 2500; i++) {
+      const size = charactersIn(text);
+      const kind = random(20);
+      if (kind === 0) {
+        events.push({ at: i, kind: 'snapshot', text: `again 😀${pieces[random(pieces.length)]}` });
+      } else if (kind === 1) {
+        events.push({ at: i, kind: 'paste', by: 'sam', chars: 3 });
+      } else if (kind < 9 && size > 0) {
+        const position = random(size);
+        events.push(remove(i, position, 1 + random(Math.min(4, size - position))));
+      } else {
+        events.push(insert(i, random(size + 1), pieces[random(pieces.length)]));
+      }
+      text = walked({ base: text, events: [events.at(-1)] })[1].text;
+    }
+
+    const recording = { base, events };
+    const expected = walked(recording);
+    const replay = replayOf(recording);
+    assert.equal(replay.fits, events.length);
+    // Forwards one at a time, which carries on from the frame before; then anywhere, in any order.
+    for (let count = 0; count <= events.length; count++) {
+      const frame = replay.frameAt(count);
+      assert.equal(frame.text, expected[count].text, `seed ${seed0}, after ${count} events`);
+      if (events[count - 1]?.kind !== 'paste') assert.deepEqual(frame.touched, expected[count].touched, `seed ${seed0}, after ${count} events`);
+    }
+    for (let i = 0; i < 400; i++) {
+      const count = random(events.length + 1);
+      assert.equal(replay.frameAt(count).text, expected[count].text, `seed ${seed0}, after ${count} events`);
+    }
+  }
+
+  // And where the text ends is where it ended: one character past it does not fit.
+  assert.equal(replayOf({ base: 'a😀', events: [insert(1, 2, '!')] }).fits, 1);
+  assert.equal(replayOf({ base: 'a😀', events: [insert(1, 3, '!')] }).fits, 0);
+  assert.equal(replayOf({ base: 'a😀b', events: [remove(1, 1, 2)] }).frameAt(1).text, 'a');
+  assert.equal(replayOf({ base: 'a😀b', events: [remove(1, 1, 3)] }).fits, 0);
+});
+
+test('one emoji in a long recording does not make it slow to open', () => {
+  // As long as a recording gets, in a file of a size people write: typed at
+  // the end, with the emoji near the top. Each edit used to be a walk past
+  // every character before it, and this took seconds; without the emoji, milliseconds.
+  const base = `// 😀\n${'const answer = 42;\n'.repeat(1500)}`;
+  const start = Array.from(base).length;
+  const events = [];
+  for (let i = 0; i < 30000; i++) events.push(insert(i, start + i, 'x'));
+  const recording = { base, events };
+
+  const began = process.hrtime.bigint();
+  const replay = replayOf(recording);
+  const { text } = replay.frameAt(events.length);
+  const took = Number(process.hrtime.bigint() - began) / 1e6;
+
+  assert.equal(replay.fits, events.length);
+  assert.equal(text, base + 'x'.repeat(30000));
+  assert.ok(took < 1000, `took ${Math.round(took)} ms`);
+
+  // The worst there is: every character wide, and every edit in front of all of them.
+  const crowded = { base: '😀'.repeat(20000), events: Array.from({ length: 30000 }, (_, i) => insert(i, 0, 'x')) };
+  const beganCrowded = process.hrtime.bigint();
+  assert.equal(replayOf(crowded).fits, 30000);
+  const tookCrowded = Number(process.hrtime.bigint() - beganCrowded) / 1e6;
+  assert.ok(tookCrowded < 2500, `took ${Math.round(tookCrowded)} ms`);
+});
+
+test('connections are told apart by their numbers, whichever way the numbers were given out', () => {
+  // A recording made before a restart and carried on after it: the first
+  // server counted its connections up from one, and so did the second, so
+  // two people had the same number. One made now has numbers nobody shares.
+  const counted = 1;
+  const drawn = 2 ** 40 + 12345;
+  const events = [
+    { at: 1000, kind: 'away', by: 'sam', who: counted },
+    { at: 2000, kind: 'away', by: 'sam', who: drawn },
+    { at: 3000, kind: 'back', by: 'sam', who: drawn },
+    insert(4000, 0, 'x'.repeat(BULK_CHARS), 'sam'),
+    { at: 4100, kind: 'paste', by: 'sam', who: drawn, chars: 10 },
+  ];
+  events[3].who = counted;
+  const markers = markersOf({ events, until: 9000 });
+
+  assert.deepEqual(
+    markers.map(({ kind, ms, open }) => [kind, ms, open]),
+    [
+      ['away', 8000, true],
+      ['away', 1000, false],
+      // Text from one connection and a paste reported by the other are two things.
+      ['bulk', undefined, undefined],
+      ['paste', undefined, undefined],
+    ]
+  );
+});

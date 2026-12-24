@@ -27,9 +27,9 @@ node server.js              # in one shell
 npm run chaos               # in another
 ```
 
-Point it at `server.js` — the one `npm run start:ai` runs in production. It needs
-no Redis; without `REDIS_URL` it keeps documents in memory and everything the
-harness asserts still holds.
+Point it at `server.js`, which is what production runs (`startCommand` in
+`render.yaml`). It needs no Redis; without `REDIS_URL` it keeps documents in
+memory and everything the harness asserts still holds.
 
 `dev-server.js` now gives the same answers, because both servers get their
 protocol from `collab-socket.js` and there is only one copy of it to test. That
@@ -37,8 +37,10 @@ was not true until recently. `ot-resync` lived in `dev-server.js` alone for a
 while, and a harness pointed there certified a catch-up rate production could
 not deliver — a convergence test aimed at the wrong binary, which is the same
 mistake as the load test it was built to replace. Prefer `server.js` anyway:
-sharing the protocol does not make the Redis adapter, the metrics registry or
-the cluster setup identical, and those are what differ under load.
+sharing the protocol does not make the two the same server. Only `server.js`
+keeps rooms in Redis, decides which pages may open a socket, serves
+`/metrics`, and writes every open room when it is told to stop, and those
+are what a run that restarts something is really testing.
 
 Knobs, all environment variables:
 
@@ -48,14 +50,22 @@ Knobs, all environment variables:
 | `DURATION_MS` | 20000 | how long chaos runs before settling |
 | `LATENCY_MS` | 150 | upper bound on injected one-way delay |
 | `DROP_RATE` | 0.06 | chance per client per second of being knocked offline |
+| `EDIT_EVERY_MS` | 120 | how often each participant types |
 | `SEED` | 1 | seeded RNG, so a failure reproduces |
 | `URL` / `PORT` | `localhost:5000` | target server |
+| `ROOM` | a new interview | the room to type in, if it should be one that exists |
+| `CATCHUP` | on | `0` forces the old path; see [What catch-up is worth](#what-catch-up-is-worth) |
+| `SELFTEST` | off | `1` breaks one replica on purpose; see [Proving the check can fail](#proving-the-check-can-fail) |
 
 ```bash
 CLIENTS=40 DURATION_MS=25000 LATENCY_MS=400 DROP_RATE=0.12 SEED=7 npm run chaos
 ```
 
-Exit code is 0 on convergence and 1 on divergence, so it belongs in CI.
+Exit code is 0 on convergence and 1 on divergence, so it could be a step in
+CI. It is not one: `.github/workflows/ci.yml` runs the server tests and the
+build, and a deploy now waits for that run, so nothing goes in there until it
+has been shown to pass every time on a CI machine. This has only ever been
+run by hand.
 
 ## What it asserts
 
@@ -134,7 +144,9 @@ The harness breaks the network. To break the infrastructure underneath it,
 restart Redis or the server from a third shell while a long run is in flight —
 clients treat it as a disconnection and rejoin. The server needs `REDIS_URL`
 for this: without a store the room goes when the server does.
-`restart.test.js` does a small version of it on every run of the server tests.
+`restart.test.js` does a small version of it in the server tests, wherever
+`redis-server` is installed; without it those two tests skip themselves. CI
+installs it, and fails if they skip.
 
 The assertion does not change: when it settles, everyone agrees with the
 server.

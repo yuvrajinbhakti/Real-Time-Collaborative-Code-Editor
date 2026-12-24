@@ -11,7 +11,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
@@ -61,7 +61,9 @@ const json = (method, address, body, headers = {}) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
-const mailed = () => (existsSync(outbox) ? readdirSync(outbox).sort() : []);
+// A file is there a moment before its text is: one with nothing in it yet is not a message yet.
+const mailed = () =>
+  existsSync(outbox) ? readdirSync(outbox).sort().filter((file) => statSync(path.join(outbox, file)).size > 0) : [];
 const quiet = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
 const once = (socket, event) => new Promise((resolve) => socket.once(event, resolve));
 
@@ -90,9 +92,17 @@ const notesAt = (roomId) => `/api/interviews/${roomId}/notes`;
 const readNotes = (roomId, cookie) => fetch(base + notesAt(roomId), { headers: cookie ? { cookie } : {} });
 const row = async (roomId) => (await db.query('SELECT * FROM interviews WHERE room_id = $1', [roomId])).rows[0];
 
+/**
+ * Which life of a room each socket was last told it is in. Every edit says
+ * which, and one that does not, or names another, is refused: kept here as
+ * an editor keeps it, from whatever handed it the text.
+ */
+const epochOf = new WeakMap();
+
 async function join(roomId, username, cookie) {
   const socket = connect(base, { transports: ['websocket'], reconnection: false, extraHeaders: cookie ? { cookie } : {} });
   sockets.push(socket);
+  for (const event of [ACTIONS.INIT, ACTIONS.MISSED]) socket.on(event, ({ epoch }) => epochOf.set(socket, epoch));
   await once(socket, 'connect');
   const joined = once(socket, ACTIONS.JOINED);
   socket.emit(ACTIONS.JOIN, { roomId, username });
@@ -109,7 +119,7 @@ function open(socket, roomId) {
 
 function type(socket, roomId, revision, seq, op) {
   const taken = once(socket, ACTIONS.ACK);
-  socket.emit(ACTIONS.OPERATION, { roomId, message: { type: 'op', revision, seq, op } });
+  socket.emit(ACTIONS.OPERATION, { roomId, message: { type: 'op', revision, seq, op }, epoch: epochOf.get(socket) });
   return taken;
 }
 
@@ -196,9 +206,14 @@ test('whoever is signed in when they create an interview is its host, from any b
   assert.equal(await host.socket.emitWithAck(ACTIONS.QUESTION, { roomId, question: null }), false);
   assert.deepEqual((await row(roomId)).question, question, 'and what it tried to change is as it was');
 
-  // Another site, with the browser's cookie attached to its request, keeps nothing on the account.
+  // Another site, with the browser's cookie attached to its request, keeps nothing on the account:
+  // it is refused, where it used to be given an interview that nobody kept.
+  const mine = async () => (await (await fetch(`${base}/api/interviews`, { headers: { cookie: ada } })).json()).interviews.length;
+  const before = await mine();
   const forged = await fetch(`${base}/api/interviews`, { method: 'POST', headers: { cookie: ada, origin: 'https://elsewhere.example' } });
-  assert.equal((await about((await forged.json()).roomId, ada)).kept, false);
+  assert.equal(forged.status, 403);
+  assert.equal((await forged.json()).roomId, undefined);
+  assert.equal(await mine(), before);
 });
 
 test('the notes, the code and the recording of a kept interview are in the database, sealed, and come back from it', needsPostgres, async () => {
@@ -533,6 +548,53 @@ test('a recording is written one write at a time, held while one is owed, and le
   assert.equal(recording.has(roomId), false);
   const stored = await kept.recordingOf(roomId);
   assert.deepEqual(stored.events.filter((event) => event.kind === 'insert').map((event) => event.text), ['one\n', 'two\n']);
+});
+
+test('a kept recording there is no room to hold is left as it is kept, and not begun again over itself', needsPostgres, async () => {
+  const cookie = await signIn('crowded@example.com');
+  const { roomId } = await create(cookie);
+  const host = await join(roomId, 'ada', cookie);
+  const started = await open(host.socket, roomId);
+  await type(host.socket, roomId, started.revision, 1, inserting(0, 'one\n'));
+  host.socket.close();
+  await quiet(400);
+  await keptRecordings.saveAll({ holdMs: 0 });
+  assert.equal(recording.has(roomId), false, 'written, and let go of');
+  const kept1 = await kept.recordingOf(roomId);
+
+  // All that recordings may take but a little, held by rooms with somebody in
+  // them, which are never dropped to make room. What is left is a little less
+  // than the kept one needs, and enough for one begun now from the room's text.
+  const now = Date.now();
+  const crowd = [];
+  for (let size = recording.MAX_TOTAL_COST - (kept1.cost - 1); size > 0; size -= recording.MAX_COST) {
+    const made = await interviews.create(now);
+    await otRooms.join(made.roomId, `crowd-${crowd.length}`, 'somebody');
+    recording.resume(made.roomId, { document: 'x'.repeat(Math.min(size, recording.MAX_COST)), revision: 0 }, now);
+    assert.equal(recording.has(made.roomId), true);
+    crowd.push(made.roomId);
+  }
+
+  try {
+    assert.equal(await keptRecordings.restore(roomId), false);
+    const back = await join(roomId, 'ada', cookie);
+    const reopened = await open(back.socket, roomId);
+    assert.equal(recording.has(roomId), false, 'nothing is begun in its place');
+    await type(back.socket, roomId, reopened.revision, 1, inserting(0, 'two\n'));
+    back.socket.close();
+    await quiet(400);
+    await keptRecordings.saveAll({ holdMs: 0 });
+    assert.deepEqual(await kept.recordingOf(roomId), kept1, 'what was kept is what is kept');
+  } finally {
+    for (const [index, crowded] of crowd.entries()) {
+      otRooms.leave(crowded, `crowd-${index}`);
+      recording.forget(crowded);
+    }
+  }
+
+  // With room again, it is carried on from where it was.
+  assert.equal(await keptRecordings.restore(roomId), true);
+  assert.equal(recording.has(roomId), true);
 });
 
 test('notes saved while an interview is being kept are kept with it, and notes sealed for the browser are refused once it is', needsPostgres, async () => {

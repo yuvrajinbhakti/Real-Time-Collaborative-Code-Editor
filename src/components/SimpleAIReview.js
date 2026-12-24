@@ -4,9 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
  * The interviewer's AI review of the code, asked for when this opens and
  * again from the button.
  *
- * `getCode` is asked each time. This used to be handed the code as it was when
- * the room last drew itself, which is not when the button was pressed: asking
- * again reviewed the same old text however much had been typed since.
+ * `getCode` is asked each time, only to know whether there is anything to
+ * review. The code itself is not sent: the server reviews the room's text as
+ * it holds it, so that what is reviewed is the interview and nothing a
+ * request chose to send in its place.
  *
  * It is a panel and not a dialog: the room beside it stays in use. But on a
  * narrow screen it lies over the room, so the keyboard is brought into it
@@ -44,7 +45,7 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, ret
             const response = await fetch('/api/ai-review/create', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ roomId, code, language }),
+                body: JSON.stringify({ roomId, language }),
             });
             // Not JSON when something in front of the server answered instead of it.
             const data = await response.json().catch(() => null);
@@ -184,6 +185,10 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, ret
                           </div>
                           <div style={{ color: '#bbb' }}>
                               {review.summary}
+                          </div>
+                          {/* Said plainly: the model reads what the candidate typed, comments and all. */}
+                          <div style={{ color: '#888', fontSize: '12px', marginTop: '8px' }}>
+                              A model's reading of the candidate's code. What the code says can influence it.
                           </div>
                       </div>
 

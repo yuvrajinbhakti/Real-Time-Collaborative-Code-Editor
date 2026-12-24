@@ -63,6 +63,10 @@ export async function openBrowser(PORT) {
         });
     const labels = new Map();
     const people = [];
+    // What each page sent to the room over its socket: which event, and
+    // whether it ended by saying which life of the room it was for. Not the
+    // message itself, which can be as long as a room's code.
+    const sent = [];
     ws.onmessage = ({ data }) => {
         const message = JSON.parse(data);
         if (message.id) {
@@ -85,6 +89,10 @@ export async function openBrowser(PORT) {
             problems.push(`[${who}] exception: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`);
         } else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
             problems.push(`[${who}] console.error: ${message.params.args.map((a) => a.value ?? a.description).join(' ')}`);
+        } else if (message.method === 'Network.webSocketFrameSent') {
+            const frame = message.params.response.payloadData;
+            const event = /^42\d*\["([a-z-]+)"/.exec(frame)?.[1];
+            if (event) sent.push({ who, event, epoch: /,"epoch":"[^"]+"\}\]$/.test(frame) });
         }
     };
 
@@ -173,5 +181,5 @@ export async function openBrowser(PORT) {
         }
     }
 
-    return { send, person, people, problems, typeKeys, press, close };
+    return { send, person, people, problems, sent, typeKeys, press, close };
 }

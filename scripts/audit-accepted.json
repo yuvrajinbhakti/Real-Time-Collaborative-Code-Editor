@@ -1,0 +1,12 @@
+[
+  {
+    "advisory": "GHSA-37g9-w4hg-h9qr",
+    "until": "2027-01-31",
+    "why": "The fix is in ws 8.23.0, which could not be installed when this was written: the newest the registry gave was 8.21.3. Socket.IO cannot run without ws. Look again on the date, and take this out as soon as ws can be moved."
+  },
+  {
+    "advisory": "GHSA-c8pq-854x-25q2",
+    "until": "2027-01-31",
+    "why": "The fix is in engine.io 6.6.13, which needs ws 8.23.0, and that could not be installed when this was written (see the entry above). package.json holds engine.io, engine.io-client and socket.io-adapter at the last versions that install. When ws 8.23.0 can be had, take those three out of `overrides`, run `npm update`, and take this out."
+  }
+]

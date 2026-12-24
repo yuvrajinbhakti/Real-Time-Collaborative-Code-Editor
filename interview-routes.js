@@ -20,19 +20,26 @@ const otRooms = require('./ot-rooms');
 const otStore = require('./ot-store');
 const keptRecordings = require('./kept-recordings');
 const collabSocket = require('./collab-socket');
+const { callerKey } = require('./address-key');
 
 /*
  * Per caller where the server knows who is calling (`trust proxy`, set in
  * server.js from TRUST_PROXY), and otherwise ceilings on the whole site: with
  * a proxy in front and nothing trusted, every visitor has the proxy's address.
  * They are set with that second case in mind: high enough that real use does
- * not reach them, low enough that a loop cannot fill the interview map.
+ * not reach them, low enough that a loop cannot fill the interview map. How
+ * many an hour that is, is `interviews.CREATED_AN_HOUR`, where the size of
+ * the map is worked out from it.
+ *
+ * A caller is an address, or for IPv6 the /64 it is in: see `address-key.js`.
  */
+
 const creating = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 120,
+  max: interviews.CREATED_AN_HOUR,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: callerKey,
   message: { message: 'Too many interviews created. Try again later.' },
 });
 
@@ -42,6 +49,7 @@ const perMinute = () =>
     max: 600,
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: callerKey,
     message: { message: 'Too many requests. Try again shortly.' },
   });
 
@@ -155,6 +163,18 @@ async function unstore(roomId) {
   await Promise.all([interviews.unstore(roomId), otStore.forget(roomId)]);
 }
 
+/** Who else is told when an interview is let go of: see `onForget`. */
+const forgetting = new Set();
+
+/**
+ * Have `also` called with the id of each interview this process lets go of.
+ * For a module that holds something of an interview and that this one does
+ * not load, the AI reviews being the case: `review-routes.js` loads this.
+ */
+function onForget(also) {
+  forgetting.add(also);
+}
+
 /**
  * Let go of an interview the database has stopped keeping, whoever is in it.
  * Nothing is awaited: from the first line it is no interview, and nothing
@@ -165,6 +185,14 @@ function forgetHere(roomId) {
   collabSocket.evict(roomId);
   otRooms.drop(roomId);
   recording.forget(roomId);
+  for (const also of forgetting) {
+    // One that fails is not a reason for the rest to keep what they hold.
+    try {
+      also(roomId);
+    } catch (error) {
+      console.warn('[interviews] something of a deleted interview was not let go of:', error.message);
+    }
+  }
 }
 
 /** The notes in a sealed record, opened with whichever of the host's keys fits, or null. */
@@ -210,9 +238,16 @@ function attach(app) {
 
   app.post('/api/interviews', creating, async (req, res) => {
     try {
-      // Somebody signed in keeps what they create. Asked only of a request
-      // this site's own page made: another site cannot cause one to be kept.
-      const account = hostCookie.fromThisSite(req.headers) ? await session.account(req, res) : null;
+      // Only this site's own page creates one. Another site's request used
+      // to be given an interview nobody keeps, which looked harmless and was
+      // a way to fill the space interviews are held in, and use up a
+      // visitor's allowance, from a page they only happened to open.
+      if (!hostCookie.fromThisSite(req.headers)) {
+        res.status(403).json({ message: NOT_FROM_HERE });
+        return;
+      }
+      // Somebody signed in keeps what they create.
+      const account = await session.account(req, res);
       const interview = await interviews.create(Date.now(), { ownerId: account?.id ?? null });
       if (!interview) {
         res.status(503).json({ message: 'Cannot create an interview right now.' });
@@ -472,4 +507,4 @@ function attach(app) {
   });
 }
 
-module.exports = { attach, readsOwnBody, hostOnly, unstore, forgetHere };
+module.exports = { attach, readsOwnBody, hostOnly, unstore, forgetHere, onForget };

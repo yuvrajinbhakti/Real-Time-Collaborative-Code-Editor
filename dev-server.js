@@ -13,15 +13,27 @@ const accounts = require('./accounts');
 const interviews = require('./interviews');
 const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
+const hostCookie = require('./host-cookie');
+const { callers, addressFor } = require('./socket-callers');
+const { said } = require('./log-line');
+const { MAX_MESSAGE_BYTES } = require('./src/limits');
 
 const app = express();
 const server = http.createServer(app);
+// The pages are served from here or by the React dev server on 3000.
+const otherOrigins = ['http://localhost:3000', 'http://localhost:5000'];
+// The same three limits the other server puts on a socket, so that what is
+// tried here is what is deployed: which pages may open one, how many one
+// address may hold, and how large a message may be. This one had none of
+// them, and took a megabyte at a time from any page that asked.
+const socketCallers = callers(addressFor(app));
 const io = new Server(server, {
-  cors: {
-    origin: ['http://localhost:3000', 'http://localhost:5000'],
-    methods: ['GET', 'POST']
-  }
+  cors: { origin: otherOrigins, methods: ['GET', 'POST'] },
+  allowRequest: (req, decide) =>
+    decide(null, (hostCookie.fromThisSite(req.headers) || otherOrigins.includes(req.headers.origin)) && socketCallers.mayOpen(req)),
+  maxHttpBufferSize: MAX_MESSAGE_BYTES,
 });
+socketCallers.watch(io);
 
 pagePolicies.attach(app);
 
@@ -60,6 +72,6 @@ otRooms
     server.listen(PORT, () => console.log(`Development server running on port ${PORT}`))
   )
   .catch((error) => {
-    console.error('Refusing to start:', error.message);
+    console.error('Refusing to start:', said(error));
     process.exit(1);
   }); 

@@ -197,16 +197,25 @@ function query(text, values) {
 async function transaction(work) {
   if (!pool) throw new Error('the database is not connected');
   const client = await pool.connect();
+  let failed = null;
   try {
     await client.query('BEGIN');
     const result = await work(client);
     await client.query('COMMIT');
     return result;
   } catch (error) {
+    failed = error;
     await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
-    client.release();
+    // Given an error, the pool closes this connection and does not hand it
+    // out again. After a failure there is no knowing what state it is in: a
+    // statement given up on here may still be running there, and the
+    // ROLLBACK queued behind it may never have been sent. Put back as it
+    // was, the next thing to use it would run inside a transaction nobody
+    // ends, be told it was done, and be undone when the connection closed.
+    // A new connection costs a few milliseconds, once, after a failure.
+    client.release(failed ?? undefined);
   }
 }
 

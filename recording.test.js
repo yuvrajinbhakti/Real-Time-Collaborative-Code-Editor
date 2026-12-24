@@ -9,6 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const interviews = require('./interviews');
+const otRooms = require('./ot-rooms');
 const recording = require('./recording');
 const { replayOf } = require('./src/replay');
 
@@ -304,7 +305,7 @@ test('a recording dropped for room says so when it comes back short, and not whe
 
   const made = [];
   const taken = [];
-  // The third is put away whole as well, but somebody is in its room: whatever they do next is not recorded.
+  // The third is put away whole as well, but is being written again as it goes: that write has nowhere to land.
   recording.inUseWhen((roomId) => roomId === made[2]);
   try {
     for (let i = 0; i < count; i++) {
@@ -339,4 +340,109 @@ test('a recording dropped for room says so when it comes back short, and not whe
   assert.equal(short.events.length, 1);
 
   recording.sweep(now + hour + 5000);
+});
+
+/** Fill an interview's recording with `chunks` edits of `text`, starting at `now`. */
+function fill(roomId, text, chunks, now) {
+  recording.resume(roomId, { document: '', revision: 0 }, now);
+  for (let i = 1; i <= chunks; i++) recording.edit(roomId, { revision: i, op: insertOp(0, text) }, { by: 'mallory', who: 3 }, now + i);
+}
+
+test('the recording of a room somebody is in is never the one dropped to make room', async (t) => {
+  const hour = interviews.HOST_IDLE_MS;
+  recording.sweep(Date.now() + 2 * hour);
+  await otRooms.init(null, { lingerMs: 0 });
+
+  // An interview that is happening: two people in the room, who have stopped typing to talk.
+  const real = await interview();
+  await otRooms.join(real.roomId, 'a-socket', 'priya');
+  t.after(() => otRooms.leave(real.roomId, 'a-socket'));
+  recording.resume(real.roomId, { document: 'start', revision: 0 }, real.now);
+  recording.edit(real.roomId, { revision: 1, op: insertOp(0, 'pasted in one go') }, { by: 'sam', who: 1 }, real.now + 1);
+
+  // And somebody filling the server with recordings of rooms nobody is in,
+  // each read again and again so that it always looks the more recently used.
+  const half = 'x'.repeat(1500 * 1000);
+  const count = Math.floor(recording.MAX_TOTAL_COST / (2 * (half.length + 96))) + 3;
+  const made = [];
+  let now = real.now + 1000;
+  for (let i = 0; i < count; i++) {
+    const { roomId } = await interview();
+    made.push(roomId);
+    fill(roomId, half, 2, (now += 10));
+    for (const each of made) recording.read(each, (now += recording.READ_GAP_MS));
+  }
+
+  // Room was made, and from among their own.
+  assert.ok(made.filter((roomId) => !recording.has(roomId)).length >= 3);
+  const kept = read(real.roomId, now + 5000);
+  assert.deepEqual(kinds(kept), ['insert']);
+  assert.equal(kept.restarted, false);
+  assert.equal(kept.full, false);
+
+  recording.sweep(now + hour + 5000);
+});
+
+test('with nothing that may be dropped, it is the recording asking for more that goes without', async (t) => {
+  const hour = interviews.HOST_IDLE_MS;
+  recording.sweep(Date.now() + 2 * hour);
+  await otRooms.init(null, { lingerMs: 0 });
+  const half = 'x'.repeat(1500 * 1000);
+  const each = 2 * (half.length + 96);
+  const fits = Math.floor(recording.MAX_TOTAL_COST / each);
+
+  // As many as fit, every one of a room with somebody in it.
+  const made = [];
+  let now = Date.now();
+  const occupy = async () => {
+    const { roomId } = await interview();
+    await otRooms.join(roomId, 'a-socket', 'sam');
+    t.after(() => otRooms.leave(roomId, 'a-socket'));
+    return roomId;
+  };
+  for (let i = 0; i < fits; i++) {
+    made.push(await occupy());
+    fill(made[i], half, 2, (now += 10));
+  }
+  const first = made[0];
+  const last = made[fits - 1];
+
+  // One more, also with somebody in it: it gets what room is left, stops there, and says so.
+  const late = await occupy();
+  const line = 'x'.repeat(1000);
+  fill(late, line, 2000, (now += 10));
+  now += 2000;
+  const short = read(late, now + 5000);
+  assert.ok(short.events.length > 0 && short.events.length < 2000, `${short.events.length} edits were taken`);
+  assert.equal(short.full, true);
+  assert.equal(short.capped, false);
+  // What a browser reports is smaller, and fits a little longer; then it has no room either, and that is said as well.
+  let reported = 0;
+  while (reported < 50 && recording.note(late, { kind: 'paste', by: 'sam', who: 1, chars: 9 }, now + 5)) reported++;
+  assert.ok(reported < 50, 'reports went on being taken past what the server will hold');
+  assert.equal(read(late, now + 9000).capped, true);
+  now += 10000;
+
+  // And one with no room even to start is told what one dropped for room is told.
+  const later = await occupy();
+  recording.resume(later, { document: half, revision: 0 }, (now += 10));
+  assert.deepEqual(recording.read(later, now + 5000), { recording: null, dropped: true });
+  assert.equal(recording.restore(later, { ...recording.take(first), events: [] }, now), false);
+
+  // Nobody else lost anything to them.
+  for (const roomId of [first, last]) {
+    const kept = read(roomId, now + 9000);
+    assert.equal(kept.events.length, 2, 'a recording of a room somebody is in was cut short');
+    assert.equal(kept.full, false);
+  }
+
+  // Once a room has emptied, its recording is what makes room for the next.
+  otRooms.leave(first, 'a-socket');
+  recording.resume(later, { document: half, revision: 0 }, (now += 10));
+  assert.equal(recording.has(first), false);
+  const started = read(later, now + 20000);
+  assert.equal(started.base, half);
+  assert.equal(started.restarted, true);
+
+  recording.sweep(now + hour + 60000);
 });

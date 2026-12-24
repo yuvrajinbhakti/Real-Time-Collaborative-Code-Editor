@@ -21,7 +21,12 @@
  *   node chaos/chaos.mjs
  *   CLIENTS=40 DURATION_MS=30000 node chaos/chaos.mjs
  *
- * Start a server first (`node dev-server.js`). Pair it with infrastructure
+ * Everybody here is in one room and comes from one address, and the server
+ * now has a limit on each: fifty people to a room, a hundred sockets to an
+ * address (src/limits.js). With the one that looks on at the end, that is
+ * CLIENTS=49 at most; past it the run stops at the first one turned away.
+ *
+ * Start a server first (`node server.js`). Pair it with infrastructure
  * chaos from another shell for the full exercise — see chaos/README.md.
  */
 
@@ -104,6 +109,8 @@ class Participant {
     this.issued = 0;
     this.socket = null;
     this.client = null;
+    /** Which life of the room `client` has the text of: see `epoch` in ot-rooms.js. */
+    this.epoch = null;
     this.resuming = null;
     this.online = false;
   }
@@ -136,7 +143,10 @@ class Participant {
         // for the difference. A first connection has nothing to catch up on.
         if (CATCHUP && this.client) {
           this.resuming = this.client;
-          socket.emit('ot-resync', { roomId: ROOM, revision: this.client.revision });
+          // And says which room it was in when it got there. If the server
+          // has let go of that one and opened it again since, the answer is
+          // a snapshot, and the revision is not compared with another history's.
+          socket.emit('ot-resync', { roomId: ROOM, revision: this.client.revision, epoch: this.epoch });
         } else {
           this.resuming = null;
           socket.emit('ot-sync', { roomId: ROOM });
@@ -187,8 +197,9 @@ class Participant {
         resolve(this);
       });
 
-      socket.on('ot-init', ({ document, revision }) => {
+      socket.on('ot-init', ({ document, revision, epoch }) => {
         clearTimeout(failed);
+        this.epoch = epoch;
         if (this.client) {
           stats.rejoined++;
           // Asked for a catch-up and was handed a snapshot instead: too far
@@ -225,8 +236,13 @@ class Participant {
               // ack that cannot arrive and never leaves `awaiting`. Those are
               // stuck clients the harness manufactured, not ones the server
               // lost, and they fail the run for the wrong reason.
+              //
+              // The epoch is the one this client was built with, not whichever
+              // the participant has now: an edit from a client that has since
+              // been replaced by a snapshot is then refused by the server, as
+              // it should be, and is not applied at a revision it never meant.
               if (this.socket?.connected) {
-                this.socket.emit('ot-op', { roomId: ROOM, message });
+                this.socket.emit('ot-op', { roomId: ROOM, message, epoch });
               }
             }, delay);
           },

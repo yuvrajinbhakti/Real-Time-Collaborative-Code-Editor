@@ -55,7 +55,7 @@ const Home = () => {
                     </span>
                 </div>
             </form>
-            <footer>
+            <footer className="homeFooter">
                 <h4>
                     Built by <a href="https://github.com/yuvrajinbhakti/">Yuvraj Singh Nain</a>
                 </h4>

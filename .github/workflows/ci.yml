@@ -5,9 +5,17 @@ on:
     branches: [master]
   pull_request:
 
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The whole job takes a few minutes. A test that waits for a message
+    # that never comes would otherwise hold it for six hours, which is
+    # GitHub's own limit, and render.yaml deploys only once this has passed.
+    timeout-minutes: 20
     # For the tests of accounts. It lives as long as this job, takes
     # connections from the job and nowhere else, and holds nothing, so it
     # has no password to keep in this file.
@@ -31,9 +39,28 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      # The tests in restart.test.js start a Redis of their own beside the
+      # server, on a port they pick, so what they need is the program and
+      # not a service: a `redis` container under `services` would not be
+      # found. The package starts one as it installs, which nothing here
+      # uses, so that one is stopped.
+      - name: Install redis-server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          sudo systemctl disable --now redis-server
+          redis-server --version
       - run: npm ci --legacy-peer-deps
-      # The servers, the merge engine and the protocol between them. The tests
-      # that restart a real Redis are skipped here: there is no redis-server.
-      - run: npm run test:server
+      # The servers, the merge engine and the protocol between them, with a
+      # real Postgres and a real Redis. A test that finds neither skips
+      # itself and the run still passes, so this fails if any test was
+      # skipped: here both are provided, and a skip means one has gone.
+      - run: node scripts/test-no-skips.js
       # CI is set here, so a lint warning fails the build.
       - run: npm run build
+      # Known vulnerabilities in the packages the server loads; see the
+      # script for why not all of them. Run whether or not the steps above
+      # passed, since what it reports does not depend on them.
+      - name: Audit what the server runs
+        if: ${{ !cancelled() }}
+        run: node scripts/audit-server.js

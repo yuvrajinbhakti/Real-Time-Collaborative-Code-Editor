@@ -21,7 +21,7 @@ const written = { text: 'Found the hash map quickly.\nMissed the empty list.', r
 test('notes are text, a rating on any of the criteria, and a verdict; all of it optional', () => {
   assert.deepEqual(notes.clean(written), written);
   assert.deepEqual(notes.clean({}), { text: '', ratings: {}, verdict: null });
-  assert.deepEqual(notes.clean({ text: 'a\r\nb\rc', extra: 'dropped' }), { text: 'a\nb\nc', ratings: {}, verdict: null });
+  assert.deepEqual(notes.clean({ text: 'a\r\nb\rc' }), { text: 'a\nb\nc', ratings: {}, verdict: null });
   assert.equal(notes.isEmpty(notes.clean({})), true);
   assert.equal(notes.isEmpty(notes.clean({ verdict: 'no' })), false);
 
@@ -39,6 +39,9 @@ test('anything that does not fit is refused whole, not trimmed to fit', () => {
     { ratings: { 'no-such-criterion': 3 } }, JSON.parse('{"ratings":{"__proto__":3}}'), { ratings: { constructor: 3 } },
     { ratings: { code: 0 } }, { ratings: { code: 5 } }, { ratings: { code: 2.5 } }, { ratings: { code: '3' } }, { ratings: { code: null } },
     { verdict: 'maybe' }, { verdict: 3 }, { verdict: ['yes'] },
+    // A part that notes do not have. Dropping it kept the rest, and when the
+    // rest was nothing, as with notes sent a level too deep, kept nothing.
+    { text: 'a', extra: 'x' }, { notes: written }, { notes: {} }, { Text: 'a' },
   ]) {
     assert.equal(notes.clean(bad), null, `accepted ${JSON.stringify(bad)?.slice(0, 60)}`);
   }

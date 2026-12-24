@@ -30,23 +30,83 @@ const isHigh = (unit) => unit >= 0xd800 && unit <= 0xdbff;
 const isLow = (unit) => unit >= 0xdc00 && unit <= 0xdfff;
 
 /**
+ * Where in `text`, from `from` up to `to`, a character two units long
+ * starts; added to `into`, in order.
+ */
+function widesIn(text, from = 0, to = text.length, into = []) {
+    for (let i = from; i < to; i++) {
+        // And the unit after it is its other half, which starts nothing.
+        if (isHigh(text.charCodeAt(i)) && isLow(text.charCodeAt(i + 1))) into.push(i++);
+    }
+    return into;
+}
+
+/** How many of `wide`, which is in order, come before `index`. */
+function widesBefore(wide, index) {
+    let low = 0;
+    let high = wide.length;
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        if (wide[middle] < index) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+/**
  * Where character number `position` starts in `text`, counted the way a
  * string is indexed. Edits count whole characters, so an emoji is one; a
  * string counts it as two. Null when the text is not that long.
  *
- * `plain` says no such character can be in the text, and then the two counts
- * are the same and there is nothing to walk. Nearly every recording is plain,
- * and walking from the top of the file for each of thirty thousand edits is
- * most of what replaying one would otherwise cost.
+ * `wide` is where the characters a string counts as two start, in order, or
+ * null for a text that can have none, and then the two counts are the same.
+ * Nearly every recording is like that. One that is not used to be walked from
+ * the top of the file, a character at a time, for each of thirty thousand
+ * edits: a single emoji anywhere in the candidate's code made the recording
+ * a hundred times slower to open, with the interviewer's page frozen for the
+ * seconds it took. Each such character before the one asked for puts it a
+ * unit further on, so knowing where they are is knowing the answer, and they
+ * are found by halving.
  */
-function indexAt(text, position, from, plain) {
-    if (plain) return from + position <= text.length ? from + position : null;
-    let index = from;
-    for (let seen = 0; seen < position; seen++) {
-        if (index >= text.length) return null;
-        index += isHigh(text.charCodeAt(index)) && isLow(text.charCodeAt(index + 1)) ? 2 : 1;
+function indexAt(text, position, wide) {
+    let before = 0;
+    if (wide) {
+        // The k-th of them starts at character wide[k] - k, which only goes up.
+        let high = wide.length;
+        while (before < high) {
+            const middle = (before + high) >> 1;
+            if (wide[middle] - middle < position) before = middle + 1;
+            else high = middle;
+        }
     }
-    return index;
+    return position + before <= text.length ? position + before : null;
+}
+
+/**
+ * Keep `wide` true of a text in which `removed` units at `from` have just
+ * been replaced by `added`: `text` is the text afterwards.
+ *
+ * Costs what was added and how many wide characters come after it, and not
+ * the length of the text.
+ */
+function rewide(wide, text, from, removed, added) {
+    // Either side of the change can have become one with what it now sits
+    // beside, so the unit before it is looked at again along with what is new.
+    const first = Math.max(0, from - 1);
+    const fresh = widesIn(text, first, from + added);
+    const keep = widesBefore(wide, first);
+    const after = widesBefore(wide, from + removed);
+    if (fresh.length === after - keep) {
+        // As many as there were, which for ordinary typing is none: the ones
+        // after the change move along where they are, and nothing is rebuilt.
+        for (let i = 0; i < fresh.length; i++) wide[keep + i] = fresh[i];
+        for (let i = after; i < wide.length; i++) wide[i] += added - removed;
+        return;
+    }
+    const moved = wide.splice(after);
+    wide.length = keep;
+    for (const start of fresh) wide.push(start);
+    for (const start of moved) wide.push(start + added - removed);
 }
 
 const changesText = (event) => event.kind === 'insert' || event.kind === 'delete' || event.kind === 'snapshot';
@@ -55,24 +115,35 @@ const changesText = (event) => event.kind === 'insert' || event.kind === 'delete
  * The text after one event that changes it, and the part of it the event
  * touched, or null if the event does not fit the text.
  *
+ * `wide` is as for `indexAt`, and is brought up to date with the text.
+ *
  * @returns {{text: string, from: number, to: number} | null}
  */
-function step(text, event, plain) {
+function step(text, event, wide) {
     if (event.kind === 'snapshot') {
-        return typeof event.text === 'string' ? { text: event.text, from: 0, to: 0 } : null;
+        if (typeof event.text !== 'string') return null;
+        if (wide) {
+            wide.length = 0;
+            widesIn(event.text, 0, event.text.length, wide);
+        }
+        return { text: event.text, from: 0, to: 0 };
     }
     if (!Number.isInteger(event.position) || event.position < 0) return null;
-    const from = indexAt(text, event.position, 0, plain);
+    const from = indexAt(text, event.position, wide);
     if (from === null) return null;
 
     if (event.kind === 'insert') {
         if (typeof event.text !== 'string') return null;
-        return { text: text.slice(0, from) + event.text + text.slice(from), from, to: from + event.text.length };
+        const next = text.slice(0, from) + event.text + text.slice(from);
+        if (wide) rewide(wide, next, from, 0, event.text.length);
+        return { text: next, from, to: from + event.text.length };
     }
     if (!Number.isInteger(event.length) || event.length < 0) return null;
-    const end = indexAt(text, event.length, from, plain);
+    const end = indexAt(text, event.position + event.length, wide);
     if (end === null) return null;
-    return { text: text.slice(0, from) + text.slice(end), from, to: from };
+    const next = text.slice(0, from) + text.slice(end);
+    if (wide) rewide(wide, next, from, end - from, 0);
+    return { text: next, from, to: from };
 }
 
 /**
@@ -89,14 +160,17 @@ function replayOf(recording) {
     const plain =
         !SURROGATE.test(recording.base) &&
         !events.some((event) => typeof event.text === 'string' && SURROGATE.test(event.text));
+    /** Where the wide characters of a text are, for a recording that can have any. */
+    const widesOf = (text) => (plain ? null : widesIn(text));
     // kept[k] is the frame after k * KEEP_EVERY events.
     const kept = [{ count: 0, text: recording.base, touched: null }];
     let fits = events.length;
     let text = recording.base;
     let touched = null;
+    const wide = widesOf(text);
     for (let i = 0; i < events.length; i++) {
         if (changesText(events[i])) {
-            const next = step(text, events[i], plain);
+            const next = step(text, events[i], wide);
             if (!next) {
                 fits = i;
                 break;
@@ -108,6 +182,10 @@ function replayOf(recording) {
     }
 
     let last = kept[0];
+    // Where the wide characters of `last` are. Found again for a kept frame
+    // when one is gone back to, which is once for each time somebody drags
+    // the slider and not once for each edit.
+    let lastWide = widesOf(last.text);
 
     /** The text after the first `count` events, and what the last edit among them touched. */
     function frameAt(count) {
@@ -116,10 +194,11 @@ function replayOf(recording) {
         // Playing forwards carries on from the last frame. Anything else
         // starts from the nearest frame that was kept.
         const frame = last.count > upTo || last.count < nearest.count ? nearest : last;
+        if (frame !== last) lastWide = widesOf(frame.text);
         let { text: now, touched: changed } = frame;
         for (let i = frame.count; i < upTo; i++) {
             if (!changesText(events[i])) continue;
-            const next = step(now, events[i], plain);
+            const next = step(now, events[i], lastWide);
             now = next.text;
             changed = { from: next.from, to: next.to };
         }

@@ -9,16 +9,21 @@ import 'codemirror/mode/go/go';
 import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
 import { Client } from 'ot-core/client';
-import { applyOperation, collaborate, REMOTE_ORIGIN } from 'ot-core/codemirror5';
+import { applyOperation, operationsFromChanges, REMOTE_ORIGIN } from 'ot-core/codemirror5';
 import { Presence, track } from 'ot-core/presence';
 import { attachHistory } from 'ot-core/undo';
 import ACTIONS from '../Actions';
+import editorBinding from '../editor-binding';
 import languages from '../languages';
 import limits from '../limits';
 import './remote-cursors.css';
 
 const { LANGUAGES } = languages;
 const { MAX_DOCUMENT } = limits;
+const { TEXT_OPTIONS, bindEditor, groupHistory, caretReports, codeUnitsFrom } = editorBinding;
+
+/** What the binding wants of the library, which it cannot import for itself. */
+const LIBRARY = { applyOperation, operationsFromChanges, REMOTE_ORIGIN };
 
 /** Keys that are held with another and are not a key press of their own. */
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
@@ -39,7 +44,8 @@ const WAY_OUT_HINT_MS = 5000;
  * Now it holds an `ot-core` Client, which keeps one operation on the wire at a
  * time, buffers what you type while waiting, and rebases arriving operations
  * past everything you have not had acknowledged yet. The server orders them. The
- * binding between that and CodeMirror lives in the library rather than here.
+ * binding between that and CodeMirror is in editor-binding.js, where it can
+ * be tested without a browser.
  */
 
 /**
@@ -101,6 +107,9 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             editorRef.current = Codemirror.fromTextArea(
                 document.getElementById('realtimeEditor'),
                 {
+                    // First, so that the text the editor hands back is the
+                    // text it was given, character for character.
+                    ...TEXT_OPTIONS,
                     theme: 'dracula',
                     autoCloseTags: true,
                     autoCloseBrackets: true,
@@ -225,7 +234,15 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
         let client = null;
         let presence = null;
         let history = null;
+        let bound = null;
+        let carets = null;
         let detachers = [];
+        // Which room of this name the client's revisions are counted in. A
+        // server that has lost the room and opened it again counts from
+        // somewhere else, and a number from before means nothing to it: it
+        // is sent this with every edit and every request to catch up, and
+        // answers one that is not its own with the text whole.
+        let epoch;
         // What the server has been asked for and not yet answered. An answer
         // nobody asked for is dropped: a second document set over a live
         // binding used to be reported to the room as an edit, and wiped it.
@@ -310,22 +327,19 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             }
         };
 
-        const report = () => {
-            if (!live) return;
-            const text = cm.getValue();
-            const selection = {
-                anchor: codePointsIn(text, cm.indexFromPos(cm.getCursor('anchor'))),
-                head: codePointsIn(text, cm.indexFromPos(cm.getCursor('head'))),
-            };
-            socket.emit(ACTIONS.CURSOR, { roomId, selection, revision: client.revision });
+        // Where our own cursor is. Not said while apart from the room, and
+        // said again by `settled` on the way back.
+        const report = (caret) => {
+            if (live) socket.emit(ACTIONS.CURSOR, { roomId, ...caret });
         };
+        const moved = () => carets?.moved();
 
         const ask = () => {
             clearTimeout(timer);
             if (cancelled || !socket.connected) return;
             if (client && !diverged && !wholeNext) {
                 waiting = 'catch-up';
-                socket.emit(ACTIONS.RESYNC, { roomId, revision: client.revision });
+                socket.emit(ACTIONS.RESYNC, { roomId, revision: client.revision, epoch });
             } else {
                 waiting = 'snapshot';
                 socket.emit(ACTIONS.SYNC, { roomId });
@@ -373,20 +387,23 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             // else until they happened to click, and, because the server
             // hands a joiner the cursors it has stored, to every later
             // joiner too.
-            report();
+            moved();
         };
 
         const unbuild = () => {
-            for (const detach of detachers) detach();
+            // Last on, first off: each puts back what it found on the client.
+            for (const detach of detachers.reverse()) detach();
             detachers = [];
             for (const marker of markersRef.current) marker.clear();
             markersRef.current = [];
             client = null;
             presence = null;
             history = null;
+            bound = null;
+            carets = null;
         };
 
-        const build = ({ document: text, revision, cursors, recent }) => {
+        const build = ({ document: text, revision, epoch: room, cursors, recent }) => {
             const returning = client !== null;
             const at = returning ? cm.getCursor() : null;
             const scrolled = returning ? cm.getScrollInfo() : null;
@@ -400,6 +417,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
                 cm.setCursor(at);
                 cm.scrollTo(scrolled.left, scrolled.top);
             }
+            epoch = room;
 
             client = new Client({
                 id: socket.id,
@@ -410,7 +428,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
                 // joined the room again, where it is refused. The client holds
                 // on to what was not acknowledged and sends it itself.
                 send: (message) => {
-                    if (socket.connected) socket.emit(ACTIONS.OPERATION, { roomId, message });
+                    if (socket.connected) socket.emit(ACTIONS.OPERATION, { roomId, message, epoch });
                 },
                 onError: ({ reason }) => {
                     console.error('[ot]', reason);
@@ -420,9 +438,11 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
 
             presence = new Presence({ onChange: drawCursors });
             detachers.push(track(client, presence));
-            history = attachHistory(client);
-            detachers.push(() => history.detach());
-            detachers.push(collaborate(cm, client));
+            history = groupHistory(client, attachHistory);
+            detachers.push(history.detach);
+            bound = bindEditor(cm, client, LIBRARY, { batch: history.batch });
+            detachers.push(bound.detach);
+            carets = caretReports(cm, client, report);
 
             showCursors(cursors);
             // Only present when the server has a store behind it.
@@ -441,17 +461,22 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
                 // not a version to offer anybody, and putting it back would
                 // undo their work.
                 const mine = cm.getValue();
-                const notAllSent = diverged || client.unconfirmed.length > 0 || snapshot.revision < client.revision;
+                // A room opened again by the server is not known to have
+                // everything the last one acknowledged.
+                const notAllSent =
+                    diverged || client.unconfirmed.length > 0 || snapshot.epoch !== epoch || snapshot.revision < client.revision;
                 if (notAllSent && mine !== snapshot.document) told.current.onUnsent?.(mine);
             }
             build(snapshot);
             settled();
         };
 
-        const onMissed = ({ missed, cursors }) => {
+        const onMissed = ({ missed, cursors, epoch: room }) => {
             if (cancelled || waiting !== 'catch-up' || !client) return;
             try {
                 if (!Array.isArray(missed)) throw new TypeError('not a list of edits');
+                // Edits counted in another room's revisions cannot be built on.
+                if (room !== epoch) throw new TypeError('not this room’s edits');
                 // Still under the id it sent them with. An edit of its own
                 // that reached the room, and whose acknowledgement was lost
                 // with the connection, comes back in this list under that id:
@@ -472,7 +497,10 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
         // While the text is being asked for, what arrives is not applied: it
         // was sent before the answer was worked out, so the answer has it.
         const onServerMessage = (message) => {
-            if (live) client.receive(message);
+            if (!live) return;
+            client.receive(message);
+            // An acknowledgement may be what a report of the cursor was waiting for.
+            carets?.say();
         };
 
         const onCursor = ({ socketId, selection, revision, username }) => {
@@ -519,11 +547,16 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
          * for a long time nothing did, so an undo took the text away for
          * everybody else and left it on the screen of whoever pressed the
          * key, and every edit after it went in at the wrong place.
+         *
+         * One press takes back one step, which may be several edits: a run
+         * of typing, or a selection typed over. See `groupHistory`.
          */
         const step = (which) => () => {
             if (!live) return;
-            const op = history[which]();
-            if (op) applyOperation(cm, op);
+            const made = history[which]();
+            cm.operation(() => {
+                for (const op of made) bound.apply(op);
+            });
         };
         const undo = step('undo');
         const redo = step('redo');
@@ -557,8 +590,9 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
 
         // Our own cursor, on every movement. Throttled by the browser's own
         // event rate rather than a timer: `cursorActivity` fires once per
-        // interaction, not once per frame.
-        cm.on('cursorActivity', report);
+        // interaction, not once per frame. When it is said is `caretReports`'
+        // business.
+        cm.on('cursorActivity', moved);
 
         // What was pasted is said to the server, for the recording the
         // interviewer can watch. CodeMirror marks a paste as such, and a drop
@@ -598,7 +632,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             socket.off(ACTIONS.DISCONNECTED, onDisconnected);
             socket.off(ACTIONS.OT_ERROR, onOtError);
             socket.off('disconnect', offline);
-            cm.off('cursorActivity', report);
+            cm.off('cursorActivity', moved);
             cm.off('changes', onLocalChange);
             cm.off('beforeChange', fits);
             // Said now rather than dropped: the paste happened.
@@ -619,31 +653,5 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
 
     return <textarea id="realtimeEditor"></textarea>;
 };
-
-/**
- * CodeMirror counts UTF-16 code units; ot-core counts code points, so an emoji
- * is two to one and one to the other. The binding converts everything it
- * handles, but cursor reporting happens here, so these two do the same job for
- * the positions this component sends and draws.
- */
-function codePointsIn(text, offset) {
-    const clamped = Math.max(0, Math.min(offset, text.length));
-    return [...text.slice(0, clamped)].length;
-}
-
-function codeUnitsFrom(text, position) {
-    if (position <= 0) return 0;
-    let seen = 0;
-    for (let i = 0; i < text.length; i++) {
-        if (seen === position) return i;
-        const unit = text.charCodeAt(i);
-        if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
-            const next = text.charCodeAt(i + 1);
-            if (next >= 0xdc00 && next <= 0xdfff) i++;
-        }
-        seen++;
-    }
-    return text.length;
-}
 
 export default Editor;

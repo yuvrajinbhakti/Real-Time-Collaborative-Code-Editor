@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Link, useNavigate } from 'react-router-dom';
 import ACTIONS from '../Actions';
@@ -8,6 +8,7 @@ import languages from '../languages';
 import limits from '../limits';
 import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
+import runState from '../run-state';
 import Client from './Client';
 import Editor from './Editor';
 import KeepInterview from './KeepInterview';
@@ -20,13 +21,11 @@ import QuestionPicker from './QuestionPicker';
 import SimpleAIReview from './SimpleAIReview';
 
 const { LANGUAGES, starterFor } = languages;
+const { REMOTE_RUN_PATIENCE_MS } = runState;
 
 /** How often a host's page asks the server about the interview, which is what
     keeps an hour-long host session alive through an hour-long interview. */
 const HOST_KEEPALIVE_MS = 10 * 60 * 1000;
-
-/** If somebody else's run never reports back, stop saying they are running. */
-const REMOTE_RUN_PATIENCE_MS = 70 * 1000;
 
 /** How long the server is given to answer a request to join, how long before asking again, and how often. */
 const JOIN_PATIENCE_MS = 10 * 1000;
@@ -42,19 +41,35 @@ const LINK_WORDS = {
     gone: 'Ended',
 };
 
+/**
+ * Who is in the room once somebody has joined. The joiner is sent everybody;
+ * those already there are sent only the one who came.
+ */
+const withJoiner = (previous, { clients: present, socketId, username, role }) => {
+    if (Array.isArray(present)) return present;
+    const joiner = { socketId, username, role: role ?? 'guest' };
+    if (!joiner.socketId || !joiner.username) return previous;
+    return [...previous.filter((known) => known.socketId !== joiner.socketId), joiner];
+};
+
 const InterviewRoom = ({ roomId, name, interview }) => {
     const navigate = useNavigate();
     const codeRef = useRef('');
     const editorApiRef = useRef(null);
-    // A ref cannot wake a component up. `initSocket` is awaited, so the editor
-    // renders first with nothing to bind to; this is what tells it to try again.
+    // A ref cannot wake a component up. The socket is opened once the page is
+    // drawn, so the editor renders first with nothing to bind to; this is
+    // what tells it to try again.
     const [socket, setSocket] = useState(null);
     const [clients, setClients] = useState([]);
     // Everyone who has used this room before, when the server has a store.
     const [recent, setRecent] = useState([]);
     const [language, setLanguage] = useState(interview.language);
     const [run, setRun] = useState(null);
-    const [running, setRunning] = useState(null);
+    // This page's own run and anybody else's, kept apart: see run-state.js.
+    const [runs, tellRuns] = useReducer(runState.reduce, runState.NOBODY);
+    // The same thing as `runs.mine`, known at once: two presses of the key
+    // can arrive before the page has been drawn again.
+    const runningMineRef = useRef(false);
     const [showReview, setShowReview] = useState(false);
     const [question, setQuestion] = useState(null);
     const [questionShown, setQuestionShown] = useState(true);
@@ -127,111 +142,119 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const closePlayback = useCallback(() => setWatching(false), []);
 
     useEffect(() => {
-        let created = null;
-        let remoteRunTimer = null;
+        const remoteRunTimers = new Set();
         let joinTimer = null;
+        let connection = null;
 
-        const init = async () => {
-            try {
-                const connection = await initSocket();
-                // Held locally as well as on the ref, because this function is
-                // async: under StrictMode the effect runs twice and its cleanup
-                // can fire before the ref has been assigned, leaving a live
-                // socket that nothing ever disconnects.
-                created = connection;
-                setSocket(connection);
+        try {
+            connection = initSocket();
+        } catch (error) {
+            console.error('Could not open the connection:', error);
+            toast.error('Could not connect. Reload the page to try again.');
+            return undefined;
+        }
+        setSocket(connection);
 
-                const lost = (error) => {
-                    console.error('Socket error:', error);
-                    toast.error('Lost the connection. Trying again…', { id: 'connection' });
-                };
-                connection.on('connect_error', lost);
-                connection.on('disconnect', (reason) => {
-                    setJoinedAs(null);
-                    // The server ended it, so the client will not retry by itself.
-                    if (reason === 'io server disconnect') connection.connect();
-                });
-                // A reconnect is a new socket as far as the server's rooms go,
-                // so the room is joined again on every one, and the server
-                // answers each time. No such interview any more: there is
-                // nothing to reconnect to, and trying is stopped. No answer,
-                // or one that says it could not look: asked again a few times,
-                // and then the page says it is not connected, rather than
-                // saying "connecting" for as long as it is left open.
-                let tries = 0;
-                const enter = () => {
-                    clearTimeout(joinTimer);
-                    connection.timeout(JOIN_PATIENCE_MS).emit(ACTIONS.JOIN, { roomId, username: name }, (unanswered, answer) => {
-                        if (answer?.joined) {
-                            tries = 0;
-                            setStranded(false);
-                        } else if (answer?.gone) {
-                            setGone(true);
-                            connection.disconnect();
-                        } else if (connection.connected) {
-                            tries += 1;
-                            if (tries > JOIN_TRIES) setStranded(true);
-                            else joinTimer = setTimeout(enter, JOIN_RETRY_MS);
-                        }
-                    });
-                };
-                connection.on('connect', enter);
-                if (connection.connected) enter();
-
-                connection.on(ACTIONS.JOINED, ({ clients: present, username, socketId, language: current, lastRun, question: asked }) => {
-                    if (socketId === connection.id) setJoinedAs(socketId);
-                    else toast.success(`${username} joined`);
-                    setClients(present);
-                    if (current) setLanguage(current);
-                    if (lastRun) setRun(lastRun);
-                    // Present, as a question or as null, only on our own join.
-                    if (asked !== undefined) setQuestion(asked);
-                });
-
-                connection.on(ACTIONS.QUESTION, ({ question: next, by, socketId }) => {
-                    lastQuestionRef.current = questionRef.current;
-                    setQuestion(next);
-                    setQuestionShown(true);
-                    if (socketId !== connection.id) {
-                        toast(next ? `${by} set the question: ${next.title}` : `${by} removed the question`);
-                    } else if (replaceCodeRef.current) {
-                        replaceCodeRef.current = false;
-                        editorApiRef.current?.replaceAll(starterFor(languageRef.current, next));
-                    }
-                });
-
-                connection.on(ACTIONS.DISCONNECTED, ({ socketId, username }) => {
-                    if (username) toast(`${username} left`);
-                    setClients((previous) => previous.filter((client) => client.socketId !== socketId));
-                });
-
-                connection.on(ACTIONS.LANGUAGE, ({ language: next, by }) => {
-                    setLanguage(next);
-                    if (by && by !== name) toast(`${by} switched to ${LANGUAGES[next]?.label ?? next}`);
-                });
-
-                connection.on(ACTIONS.RUN_STARTED, ({ by }) => {
-                    setRunning({ by });
-                    clearTimeout(remoteRunTimer);
-                    remoteRunTimer = setTimeout(() => setRunning(null), REMOTE_RUN_PATIENCE_MS);
-                });
-
-                connection.on(ACTIONS.RUN_RESULT, (result) => {
-                    clearTimeout(remoteRunTimer);
-                    setRunning(null);
-                    setRun(result);
-                });
-            } catch (error) {
-                console.error('Could not open the connection:', error);
-                toast.error('Could not connect. Reload the page to try again.');
-            }
+        const lost = (error) => {
+            console.error('Socket error:', error);
+            toast.error('Lost the connection. Trying again…', { id: 'connection' });
         };
-        init();
+        connection.on('connect_error', lost);
+        connection.on('disconnect', (reason) => {
+            setJoinedAs(null);
+            // The server ended it, so the client will not retry by itself.
+            if (reason === 'io server disconnect') connection.connect();
+        });
+        // A reconnect is a new socket as far as the server's rooms go,
+        // so the room is joined again on every one, and the server
+        // answers each time. No such interview any more: there is
+        // nothing to reconnect to, and trying is stopped. No answer,
+        // or one that says it could not look: asked again a few times,
+        // and then the page says it is not connected, rather than
+        // saying "connecting" for as long as it is left open. A room
+        // that is full says so, and is not asked again.
+        let tries = 0;
+        const enter = () => {
+            clearTimeout(joinTimer);
+            connection.timeout(JOIN_PATIENCE_MS).emit(ACTIONS.JOIN, { roomId, username: name }, (unanswered, answer) => {
+                if (answer?.joined) {
+                    tries = 0;
+                    setStranded(false);
+                } else if (answer?.gone) {
+                    setGone(true);
+                    connection.disconnect();
+                } else if (answer?.full) {
+                    // As many people as a room takes are in it already.
+                    // Asking again a moment later gets the same answer, so
+                    // it is said once, in the server's words, and left.
+                    toast.error(answer.reason, { id: 'connection' });
+                    setStranded(true);
+                } else if (connection.connected) {
+                    tries += 1;
+                    if (tries > JOIN_TRIES) setStranded(true);
+                    else joinTimer = setTimeout(enter, JOIN_RETRY_MS);
+                }
+            });
+        };
+        connection.on('connect', enter);
+        if (connection.connected) enter();
+
+        connection.on(ACTIONS.JOINED, (joined) => {
+            const { username, socketId, language: current, lastRun, question: asked } = joined;
+            if (socketId === connection.id) setJoinedAs(socketId);
+            else toast.success(`${username} joined`);
+            setClients((previous) => withJoiner(previous, joined));
+            if (current) setLanguage(current);
+            if (lastRun) setRun(lastRun);
+            // Present, as a question or as null, only on our own join.
+            if (asked !== undefined) setQuestion(asked);
+        });
+
+        connection.on(ACTIONS.QUESTION, ({ question: next, by, socketId }) => {
+            lastQuestionRef.current = questionRef.current;
+            setQuestion(next);
+            setQuestionShown(true);
+            if (socketId !== connection.id) {
+                toast(next ? `${by} set the question: ${next.title}` : `${by} removed the question`);
+            } else if (replaceCodeRef.current) {
+                replaceCodeRef.current = false;
+                editorApiRef.current?.replaceAll(starterFor(languageRef.current, next));
+            }
+        });
+
+        connection.on(ACTIONS.DISCONNECTED, ({ socketId, username }) => {
+            if (username) toast(`${username} left`);
+            setClients((previous) => previous.filter((client) => client.socketId !== socketId));
+            // Their program went with their page, and will not report back.
+            tellRuns({ type: 'left', socketId, username });
+        });
+
+        connection.on(ACTIONS.LANGUAGE, ({ language: next, by }) => {
+            setLanguage(next);
+            if (by && by !== name) toast(`${by} switched to ${LANGUAGES[next]?.label ?? next}`);
+        });
+
+        connection.on(ACTIONS.RUN_STARTED, ({ by, socketId }) => {
+            const at = Date.now();
+            tellRuns({ type: 'theirs-started', by, socketId, at });
+            // By the time it was heard of, not by this clock when the timer
+            // fires: a timer can be a moment early.
+            const timer = setTimeout(() => {
+                remoteRunTimers.delete(timer);
+                tellRuns({ type: 'waited', at: at + REMOTE_RUN_PATIENCE_MS });
+            }, REMOTE_RUN_PATIENCE_MS);
+            remoteRunTimers.add(timer);
+        });
+
+        connection.on(ACTIONS.RUN_RESULT, (result) => {
+            tellRuns({ type: 'theirs-finished', by: result?.by });
+            setRun(result);
+        });
 
         return () => {
-            clearTimeout(remoteRunTimer);
+            remoteRunTimers.forEach(clearTimeout);
             clearTimeout(joinTimer);
-            created?.disconnect();
+            connection.disconnect();
         };
     }, [roomId, name]);
 
@@ -285,16 +308,20 @@ const InterviewRoom = ({ roomId, name, interview }) => {
 
     // A new function every render, which is fine: the button takes whatever it
     // is given and the editor's key binding always calls the newest one.
+    // Held back by this page's own run and by nobody else's: theirs is in
+    // their browser, and takes nothing from this one.
     const handleRun = async () => {
         const chosen = language;
-        if (running || !LANGUAGES[chosen].runnable) return;
+        if (runningMineRef.current || !LANGUAGES[chosen].runnable) return;
 
-        setRunning({ by: name });
+        runningMineRef.current = true;
+        tellRuns({ type: 'started' });
         socket?.emit(ACTIONS.RUN_STARTED, { roomId });
 
         const result = await runCode(chosen, codeRef.current);
         setRun({ ...result, language: chosen, by: name });
-        setRunning(null);
+        runningMineRef.current = false;
+        tellRuns({ type: 'finished' });
         socket?.emit(ACTIONS.RUN_RESULT, {
             roomId,
             result: {
@@ -362,6 +389,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         ? 'Playback shows how the code was written, what was pasted, and when a candidate left the page. Everybody here is told.'
         : 'The interviewer can replay how the code was written, and sees what was pasted and when this page was left.';
     const runnable = LANGUAGES[language].runnable;
+    const running = runState.shownRunning(runs, name);
 
     return (
         <div className="iv-room">
@@ -434,10 +462,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     <button
                         className="iv-button is-primary"
                         onClick={handleRun}
-                        disabled={!runnable || Boolean(running)}
+                        disabled={!runnable || runs.mine}
                         title={runnable ? 'Run (Ctrl/Cmd + Enter)' : `${LANGUAGES[language].label} cannot be run here yet`}
                     >
-                        {running ? 'Running…' : 'Run'}
+                        {runs.mine ? 'Running…' : 'Run'}
                     </button>
                     {/* Always there, so a change in it is read out. */}
                     <span className={`iv-standing is-${standing}`} role="status">

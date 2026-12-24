@@ -14,12 +14,14 @@
     max-width: 90%;
 }
 
-footer {
+/* The home page's own, and by name: as a rule for every <footer> this pinned
+   the one on the list of interviews over the list. */
+.homeFooter {
     position: fixed;
     bottom: 0;
 }
 
-footer a {
+.homeFooter a {
     color: #4aee88;
 }
 
@@ -109,33 +111,9 @@ footer a {
     text-align: center;
 }
 
-footer a:hover {
+.homeFooter a:hover {
     color: #368654;
     border-color: #368654;
-}
-
-.mainWrap {
-    display: grid;
-    grid-template-columns: 230px 1fr;
-}
-
-.aside {
-    background: #1c1e29;
-    padding: 16px;
-    color: #fff;
-    display: flex;
-    flex-direction: column;
-}
-
-.asideInner {
-    flex: 1;
-}
-
-.clientsList {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 20px;
 }
 
 .client {
@@ -149,45 +127,11 @@ footer a:hover {
     margin-top: 10px;
 }
 
-.logo {
-    border-bottom: 1px solid #424242;
-    padding-bottom: 10px;
-}
-
-.logoImage {
-    height: 60px;
-}
-
-.leaveBtn {
-    width: 100%;
-    margin-top: 20px;
-}
-
 .CodeMirror {
     min-height: calc(100vh - 20px);
     font-size: 20px;
     line-height: 1.6;
     padding-top: 20px;
-}
-
-/* New simplified AI review layout */
-.mainWrap {
-    display: flex;
-    height: 100vh;
-}
-
-.aside {
-    width: 240px;
-    min-width: 240px;
-    background: #1c1e29;
-    border-right: 1px solid #4f4f4f;
-    display: flex;
-    flex-direction: column;
-}
-
-.editorWrap {
-    flex: 1;
-    background: #282a36;
 }
 
 /* Beside the room, and never more than two fifths of it: at a fixed 450px,
@@ -211,24 +155,4 @@ footer a:hover {
         width: min(450px, 100%);
         box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
     }
-}
-
-.aiReviewBtn {
-    background: #2ed573 !important;
-    color: white !important;
-    border: none !important;
-    padding: 10px 16px !important;
-    border-radius: 6px !important;
-    cursor: pointer !important;
-    font-size: 14px !important;
-    font-weight: 500 !important;
-    transition: background-color 0.2s !important;
-}
-
-.aiReviewBtn:hover {
-    background: #26a65b !important;
-}
-
-.aiReviewBtn:active {
-    background: #1e8449 !important;
 }

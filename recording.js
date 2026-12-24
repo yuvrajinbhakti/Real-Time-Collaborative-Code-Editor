@@ -41,10 +41,16 @@
  * to whoever is typing. Every way it can come up short is said to whoever
  * reads it: that the code stopped fitting, that reports were left out, that
  * an earlier part was dropped to make room.
+ *
+ * What is dropped to make room is only ever the recording of a room nobody
+ * is in. When the process is holding as much as it will and every recording
+ * left is of a room with somebody in it, the one that asked for more is the
+ * one that goes without: see `charge`.
  */
 
 const crypto = require('crypto');
 const interviews = require('./interviews');
+const otRooms = require('./ot-rooms');
 
 /** What one event is counted as costing, apart from any text it carries. */
 const EVENT_COST = 96;
@@ -106,7 +112,8 @@ let total = 0;
 let sweeping = null;
 /**
  * Whether a recording is in use in a way this module cannot see: being
- * written somewhere, or of a room somebody is in. `kept-recordings.js` says.
+ * written somewhere. `kept-recordings.js` says. One that is dropped while it
+ * is, is one whose host is told so, whatever had been put away of it.
  */
 let inUse = () => false;
 
@@ -129,13 +136,31 @@ function sweep(now = Date.now()) {
   }
 }
 
-/** Make room in the process's budget by dropping the recordings used longest ago, never `keeping`. */
+/** Remember that an interview's recording went to make room, so its host is told that and not that nothing was recorded. */
+function rememberDropped(roomId) {
+  dropped.add(roomId);
+  if (dropped.size > MAX_DROPPED) dropped.delete(dropped.values().next().value);
+}
+
+/**
+ * Make room in the process's budget by dropping the recordings used longest
+ * ago: never `keeping`, and never one of a room somebody is in.
+ *
+ * It used to be whichever had gone longest untouched, and reading a
+ * recording counts as touching it. Twenty-two interviews, filled and read
+ * once a second, were always fresher than a real one whose two people had
+ * stopped typing to talk, so the real one was what went: anybody could have
+ * every recording on the site dropped, and a candidate could have their own
+ * dropped a moment after pasting into it. A room with people in it is an
+ * interview that is happening, and what has been recorded of it is not let
+ * go of to make room for anything.
+ */
 function makeRoom(keeping) {
   while (total > MAX_TOTAL_COST) {
     let oldest = null;
     let oldestAt = Infinity;
     for (const [roomId, entry] of held) {
-      if (entry !== keeping && entry.touchedAt < oldestAt) {
+      if (entry !== keeping && entry.touchedAt < oldestAt && !otRooms.occupied(roomId)) {
         oldest = roomId;
         oldestAt = entry.touchedAt;
       }
@@ -145,17 +170,25 @@ function makeRoom(keeping) {
     // lost by being dropped here: see `take`.
     const lost = held.get(oldest).unsaved || inUse(oldest);
     drop(oldest);
-    if (!lost) continue;
-    // Remembered, so its host is told what happened and not that nothing was recorded.
-    dropped.add(oldest);
-    if (dropped.size > MAX_DROPPED) dropped.delete(dropped.values().next().value);
+    if (lost) rememberDropped(oldest);
   }
 }
 
+/**
+ * Count `cost` more against the process's budget, for `entry`, making room
+ * for it if room can be made.
+ *
+ * @returns {boolean} whether there was room. When there was not, nothing has
+ *   been counted and nothing may be added: every recording that is left is of
+ *   a room somebody is in, and the one asking is the one that stops growing.
+ */
 function charge(entry, cost, now) {
   entry.touchedAt = now;
   total += cost;
   makeRoom(entry);
+  if (total <= MAX_TOTAL_COST) return true;
+  total -= cost;
+  return false;
 }
 
 /** Recordings are being held, so the ones nobody could read any more are looked for now and then. */
@@ -170,15 +203,17 @@ function keepSweeping() {
 function addEdit(entry, event, textLength, now) {
   const cost = EVENT_COST + textLength;
   // Once one edit has been left out, every later one is: the text can only
-  // be rebuilt from an unbroken run of them.
-  if (entry.full || entry.cost + cost > MAX_COST) {
+  // be rebuilt from an unbroken run of them. Left out because this interview
+  // has recorded as much as one may, or because the process has and there is
+  // nothing it may let go of.
+  if (entry.full || entry.cost + cost > MAX_COST || !charge(entry, cost, now)) {
+    if (!entry.full) entry.unsaved = true;
     entry.full = true;
     return;
   }
   entry.events.push(event);
   entry.cost += cost;
   entry.unsaved = true;
-  charge(entry, cost, now);
 }
 
 /**
@@ -219,7 +254,14 @@ function resume(roomId, { document, revision }, now = Date.now()) {
       unsaved: true,
     };
     held.set(roomId, started);
-    charge(started, document.length, now);
+    if (!charge(started, document.length, now)) {
+      // No room for it, and none to be made. Said to its host the way a
+      // recording dropped to make room is, because that is what it comes to:
+      // there is none, and it starts when somebody next opens the room.
+      held.delete(roomId);
+      rememberDropped(roomId);
+      return;
+    }
     keepSweeping();
     return;
   }
@@ -300,7 +342,8 @@ function note(roomId, event, now = Date.now()) {
   const entry = held.get(roomId);
   if (!entry) return false;
   const already = entry.counts.get(event.kind) ?? 0;
-  if (already >= MAX_OF_A_KIND) {
+  if (already >= MAX_OF_A_KIND || !charge(entry, EVENT_COST, now)) {
+    if (!entry.capped) entry.unsaved = true;
     entry.capped = true;
     return false;
   }
@@ -308,7 +351,6 @@ function note(roomId, event, now = Date.now()) {
   entry.signals++;
   entry.events.push({ at: now, ...event });
   entry.unsaved = true;
-  charge(entry, EVENT_COST, now);
   return true;
 }
 
@@ -370,7 +412,8 @@ function untake(roomId) {
 
 /**
  * Hold again a recording that `take` handed over. Does nothing if one is
- * held already: that one is newer.
+ * held already: that one is newer. Nor if there is no room for it and none
+ * to be made, which is remembered as a recording dropped to make room is.
  *
  * @returns {boolean} whether it was put back
  */
@@ -388,7 +431,11 @@ function restore(roomId, taken, now = Date.now()) {
     unsaved: false,
   };
   held.set(roomId, entry);
-  charge(entry, entry.cost + entry.signals * EVENT_COST, now);
+  if (!charge(entry, entry.cost + entry.signals * EVENT_COST, now)) {
+    held.delete(roomId);
+    rememberDropped(roomId);
+    return false;
+  }
   keepSweeping();
   return true;
 }

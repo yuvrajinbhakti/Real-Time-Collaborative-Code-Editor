@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
@@ -34,7 +34,9 @@ const env = () => ({
   DATA_KEY: crypto.randomBytes(32).toString('base64'),
 });
 
-const mailed = () => (existsSync(outbox) ? readdirSync(outbox).sort() : []);
+// A file is there a moment before its text is: one with nothing in it yet is not a message yet.
+const mailed = () =>
+  existsSync(outbox) ? readdirSync(outbox).sort().filter((file) => statSync(path.join(outbox, file)).size > 0) : [];
 
 /**
  * The token in the next message after the `already` there were. Waited for:
@@ -174,6 +176,49 @@ test('what is not an address is refused, and an address that has had its links i
   }
   assert.equal(new Set(answers).size, 1, answers.join(' | '));
   assert.equal((await db.query(`SELECT count(*) FROM sign_in_links WHERE email = 'many@example.com'`)).rows[0].count, String(accounts.LINKS_AT_ONCE));
+});
+
+test('one caller is sent only so many links in a day, far fewer than the site sends, however many addresses it asks for', async (t) => {
+  // The site's own count is 2,000 a day (`accounts.js`). Thirty every quarter
+  // of an hour, which is all that held one caller back, is 2,880.
+  assert.ok(accountRoutes.LINKS_ASKED_A_DAY * 5 <= 2000);
+
+  // The limit itself, on a server of its own, told to believe the address it
+  // is given as one behind its host's proxy is. It cannot be reached through
+  // the route in a test: the quarter-hour limit in front of it is reached first.
+  const app = express();
+  app.set('trust proxy', true);
+  let reached = 0;
+  app.post('/asked', accountRoutes.askingToday, (req, res) => {
+    reached += 1;
+    res.status(202).end();
+  });
+  const counting = http.createServer(app);
+  await new Promise((resolve) => counting.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    counting.close();
+    counting.closeAllConnections();
+  });
+  const from = (address) => fetch(`http://127.0.0.1:${counting.address().port}/asked`, { method: 'POST', headers: { 'x-forwarded-for': address } });
+
+  // A new address in the same /64 each time is the same caller.
+  for (let asked = 0; asked < accountRoutes.LINKS_ASKED_A_DAY; asked += 1) {
+    assert.equal((await from(`2001:db8:9:9::${(asked + 1).toString(16)}`)).status, 202, `refused after ${asked}`);
+  }
+  const over = await from('2001:db8:9:9:ffff::1');
+  assert.equal(over.status, 429);
+  assert.match((await over.json()).message, /Too many sign-in links/);
+  assert.equal(reached, accountRoutes.LINKS_ASKED_A_DAY);
+  // Somebody else is not held to it.
+  assert.equal((await from('2001:db8:9:a::1')).status, 202);
+  assert.equal((await from('203.0.113.9')).status, 202);
+});
+
+test('asking for a link is held to the day\'s limit as well as the quarter hour\'s', needsPostgres, async () => {
+  // Each limit says in the reply how many it allows, and the last one to be
+  // asked is the one whose figure is left there: the day's, behind the other.
+  const { asked } = await askFor('counted@example.com');
+  assert.equal(asked.headers.get('ratelimit-limit'), String(accountRoutes.LINKS_ASKED_A_DAY));
 });
 
 test('another site cannot sign anybody in or out, or delete their account', needsPostgres, async () => {

@@ -19,7 +19,7 @@ const { io: connect } = require('socket.io-client');
 
 const ACTIONS = require('./src/Actions');
 const { LANGUAGES } = require('./src/languages');
-const { MAX_QUESTION_PROMPT, MAX_NOTES, MAX_DOCUMENT } = require('./src/limits');
+const { MAX_QUESTION_PROMPT, MAX_NOTES, MAX_DOCUMENT, MAX_ROOM_PEOPLE, MAX_REMEMBERED } = require('./src/limits');
 const interviews = require('./interviews');
 const notes = require('./notes');
 const questions = require('./questions');
@@ -60,13 +60,36 @@ async function createInterview() {
   return { response, roomId, setCookie, cookie: setCookie.split(';')[0] };
 }
 
-const once = (socket, event) => new Promise((resolve) => socket.once(event, resolve));
+/**
+ * The next `event` on a socket, or a failure if there is none in `within`.
+ * It used to wait for good, so a server that stopped sending something was a
+ * run that never ended in place of a test that failed and said which.
+ */
+const once = (socket, event, within = 5000) =>
+  new Promise((resolve, reject) => {
+    const heard = (payload) => {
+      clearTimeout(gaveUp);
+      resolve(payload);
+    };
+    const gaveUp = setTimeout(() => {
+      socket.off(event, heard);
+      reject(new Error(`no "${event}" in ${within} ms`));
+    }, within);
+    socket.once(event, heard);
+  });
 const quiet = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Which life of its room each socket was last told it has the text of, kept
+ * as an editor keeps it: from whatever handed it the text or caught it up.
+ */
+const epochOf = new WeakMap();
 
 /** A connection that has joined nothing. */
 async function stranger(headers = {}) {
   const socket = connect(base, { transports: ['websocket'], reconnection: false, extraHeaders: headers });
   sockets.push(socket);
+  for (const event of [ACTIONS.INIT, ACTIONS.MISSED]) socket.on(event, ({ epoch }) => epochOf.set(socket, epoch));
   await once(socket, 'connect');
   return socket;
 }
@@ -121,7 +144,19 @@ test('in the room, the creator is the host and everybody else is a guest', async
   const guest = await join(roomId, 'sam');
   assert.equal(roleOf(guest.joined, guest.socket), 'guest');
   assert.equal(roleOf(guest.joined, host.socket), 'host');
-  assert.equal(roleOf(await seenByHost, guest.socket), 'guest');
+  // Whoever was already there is told who came, and as what, and is not sent the room over again.
+  const told = await seenByHost;
+  assert.deepEqual(
+    { socketId: told.socketId, username: told.username, role: told.role },
+    { socketId: guest.socket.id, username: 'sam', role: 'guest' }
+  );
+  assert.equal('clients' in told, false);
+
+  // And a second host, arriving, is said to be one.
+  const seenByGuest = once(guest.socket, ACTIONS.JOINED);
+  const other = await join(roomId, 'priya again', { cookie });
+  assert.equal((await seenByGuest).role, 'host');
+  assert.deepEqual(other.joined.clients.map(({ role }) => role).sort(), ['guest', 'host', 'host']);
 });
 
 test('the cookie does not count when another site opened the connection', async () => {
@@ -168,7 +203,8 @@ test('a run is shown to everyone else, labelled by the server, and kept for late
 
   const started = once(a.socket, ACTIONS.RUN_STARTED);
   b.socket.emit(ACTIONS.RUN_STARTED, { roomId, by: 'somebody else' });
-  assert.deepEqual(await started, { by: 'sam' });
+  // Named by the server, and with the socket too: two people may share a name.
+  assert.deepEqual(await started, { by: 'sam', socketId: b.socket.id });
 
   await quiet(300);
   const result = once(a.socket, ACTIONS.RUN_RESULT);
@@ -540,7 +576,7 @@ function open(socket, roomId) {
 /** Make one edit, and resolve when the server has taken it. */
 function type(socket, roomId, revision, seq, op) {
   const taken = once(socket, ACTIONS.ACK);
-  socket.emit(ACTIONS.OPERATION, { roomId, message: { type: 'op', revision, seq, op } });
+  socket.emit(ACTIONS.OPERATION, { roomId, message: { type: 'op', revision, seq, op }, epoch: epochOf.get(socket) });
   return taken;
 }
 
@@ -790,8 +826,9 @@ test('somebody who drops and comes back is sent what they missed, and is in the 
 
   const back = await join(roomId, 'sam');
   const caughtUp = once(back.socket, ACTIONS.MISSED);
-  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision });
-  const { missed, revision, cursors } = await caughtUp;
+  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision, epoch: started.epoch });
+  const { missed, revision, cursors, epoch } = await caughtUp;
+  assert.equal(epoch, started.epoch);
   assert.deepEqual(missed.map(({ op }) => op.content), ['while sam was away\n']);
   assert.equal(revision, started.revision + 1);
   assert.deepEqual(cursors.map(({ socketId, selection }) => [socketId, selection]), [[stayed.socket.id, { anchor: 3, head: 3 }]]);
@@ -818,7 +855,7 @@ test('a room is kept for a while after the last person leaves it, and not for go
   // Back within the time: nothing was missed, and nothing was lost.
   const back = await join(roomId, 'sam');
   const caughtUp = once(back.socket, ACTIONS.MISSED);
-  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision + 1 });
+  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision + 1, epoch: started.epoch });
   assert.deepEqual((await caughtUp).missed, []);
   assert.equal(otRooms.document(roomId), `typed before the network dropped\n${started.document}`);
   back.socket.close();
@@ -829,7 +866,7 @@ test('a room is kept for a while after the last person leaves it, and not for go
   assert.equal(openRooms().includes(roomId), false);
   const late = await join(roomId, 'sam');
   const reopened = once(late.socket, ACTIONS.INIT);
-  late.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision + 1 });
+  late.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision + 1, epoch: started.epoch });
   assert.equal((await reopened).document, started.document);
 });
 
@@ -879,7 +916,7 @@ test('one connection can only do so much, however fast it asks', async () => {
   count(watcher.socket, ACTIONS.CURSOR, got, 'cursors');
 
   // Edits that are not edits: each is answered, and each still comes out of the allowance.
-  for (let i = 0; i < 320; i++) socket.emit(ACTIONS.OPERATION, { roomId, message: {} });
+  for (let i = 0; i < 320; i++) socket.emit(ACTIONS.OPERATION, { roomId, message: {}, epoch: started.epoch });
   await quiet(300);
   assert.ok(got.answered >= 299 && got.answered <= 320, `${got.answered} answered`);
   assert.equal(got.answered + got['too-fast'], 320);
@@ -912,6 +949,7 @@ test('the code in a room cannot be made longer than a room’s may be', async ()
   socket.emit(ACTIONS.OPERATION, {
     roomId,
     message: { type: 'op', revision: started.revision, seq: 1, op: inserting(0, 'x'.repeat(room + 1)) },
+    epoch: started.epoch,
   });
   assert.match((await refused).reason, /as long as it may be/);
   assert.equal(otRooms.document(roomId), started.document);
@@ -1158,4 +1196,294 @@ test('an edit the room would not take is counted as refused, not as a duplicate'
 
   assert.equal(await counted('rejected'), before.rejected + 1);
   assert.equal(await counted('duplicate'), before.duplicate);
+});
+
+test('an edit goes to the room, into its history and to whoever is caught up as an edit and nothing else', async () => {
+  const { roomId } = await createInterview();
+  const author = await join(roomId, 'sam');
+  const started = await open(author.socket, roomId);
+  const watcher = await join(roomId, 'priya');
+  await open(watcher.socket, roomId);
+
+  // A valid edit that deletes nothing, with a great deal more in it than an edit has.
+  const heard = once(watcher.socket, ACTIONS.OPERATION);
+  const taken = once(author.socket, ACTIONS.ACK);
+  author.socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    epoch: started.epoch,
+    message: {
+      type: 'op',
+      revision: started.revision,
+      seq: 1,
+      op: { ...deleting(0, 0), cargo: 'x'.repeat(100000) },
+      alsoCargo: 'y'.repeat(100000),
+    },
+  });
+  const passedOn = await heard;
+  assert.equal((await taken).type, 'ack');
+  assert.deepEqual(Object.keys(passedOn.op).sort(), ['content', 'length', 'position', 'type']);
+  assert.ok(JSON.stringify(passedOn).length < 500, 'what the room was sent carries more than the edit');
+
+  const back = await join(roomId, 'lee');
+  const caughtUp = once(back.socket, ACTIONS.MISSED);
+  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision, epoch: started.epoch });
+  const { missed } = await caughtUp;
+  assert.equal(missed.length, 1);
+  assert.ok(JSON.stringify(missed).length < 500, 'what the room remembers carries more than the edit');
+});
+
+test('what a room remembers of its edits is bounded by how much text was in them, not only by how many', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  const block = 'x'.repeat(40000);
+  const edits = 60;
+
+  for (let i = 0; i < edits; i += 2) {
+    assert.equal((await type(socket, roomId, started.revision + i, i + 1, inserting(0, block))).type, 'ack');
+    assert.equal((await type(socket, roomId, started.revision + i + 1, i + 2, deleting(0, block.length))).type, 'ack');
+  }
+  const { history, revision } = otRooms.stats().find((room) => room.roomId === roomId);
+  assert.equal(revision, started.revision + edits);
+  assert.ok(history < edits, `all ${history} edits are still held`);
+  // Every other one of them is the block going in.
+  assert.ok(Math.floor(history / 2) * block.length <= otRooms.RETAIN_CHARS, `${history} edits held`);
+  assert.equal(otRooms.document(roomId), started.document);
+
+  // Whoever is further behind than that is given the text, as they are past the other limit.
+  const behind = await join(roomId, 'priya');
+  const given = once(behind.socket, ACTIONS.INIT);
+  behind.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision, epoch: started.epoch });
+  assert.equal((await given).revision, revision);
+});
+
+test('an edit with a carriage return in it is refused, and the room is as it was', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  const watcher = await join(roomId, 'priya');
+  await open(watcher.socket, roomId);
+  const passedOn = [];
+  watcher.socket.on(ACTIONS.OPERATION, (edit) => passedOn.push(edit));
+
+  for (const text of ['one\r\ntwo', '\r', 'old mac\rline']) {
+    const refused = once(socket, ACTIONS.OT_ERROR);
+    socket.emit(ACTIONS.OPERATION, {
+      roomId,
+      epoch: started.epoch,
+      message: { type: 'op', revision: started.revision, seq: 1, op: inserting(0, text) },
+    });
+    assert.equal((await refused).code, 'carriage-return');
+  }
+  await quiet();
+  assert.deepEqual(passedOn, []);
+  assert.equal(otRooms.document(roomId), started.document);
+
+  // And the same line ended the way an editor ends one is an edit like any other.
+  assert.equal((await type(socket, roomId, started.revision, 1, inserting(0, 'one\ntwo'))).type, 'ack');
+});
+
+test('an edit that does not say which life of the room it was written to is not applied', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  assert.equal(typeof started.epoch, 'string');
+  assert.ok(started.epoch.length >= 16);
+  const watcher = await join(roomId, 'priya');
+  // The same life of the room, so the same word for it.
+  assert.equal((await open(watcher.socket, roomId)).epoch, started.epoch);
+  const passedOn = [];
+  watcher.socket.on(ACTIONS.OPERATION, (edit) => passedOn.push(edit));
+
+  for (const epoch of [undefined, null, '', 'some-other-life', 0, { toString: () => started.epoch }, [started.epoch]]) {
+    const refused = once(socket, ACTIONS.OT_ERROR);
+    socket.emit(ACTIONS.OPERATION, {
+      roomId,
+      message: { type: 'op', revision: started.revision, seq: 1, op: inserting(0, 'not applied') },
+      ...(epoch !== undefined && { epoch }),
+    });
+    const { code, reason } = await refused;
+    assert.equal(code, 'wrong-epoch');
+    assert.equal(typeof reason, 'string');
+  }
+  await quiet();
+  assert.deepEqual(passedOn, []);
+  assert.equal(otRooms.document(roomId), started.document);
+});
+
+test('a room let go of and opened again is not the room it was, whatever its revision says', async () => {
+  const { roomId } = await createInterview();
+  const first = await join(roomId, 'sam');
+  const started = await open(first.socket, roomId);
+  await type(first.socket, roomId, started.revision, 1, inserting(0, 'gone with the room\n'));
+  first.socket.close();
+  await quiet();
+
+  // Opened again from its starter, and one edit later it is at the revision the first one reached.
+  const second = await join(roomId, 'priya');
+  const reopened = await open(second.socket, roomId);
+  assert.notEqual(reopened.epoch, started.epoch);
+  await type(second.socket, roomId, reopened.revision, 1, inserting(0, 'a different line\n'));
+  const now = otRooms.snapshot(roomId);
+  assert.equal(now.revision, started.revision + 1);
+
+  // Somebody who was in the first one comes back at that revision. They
+  // used to be told they had missed nothing, with other text on their screen.
+  const back = await join(roomId, 'sam');
+  const given = once(back.socket, ACTIONS.INIT);
+  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: started.revision + 1, epoch: started.epoch });
+  const init = await given;
+  assert.equal(init.document, now.document);
+  assert.equal(init.epoch, reopened.epoch);
+
+  // And what they were holding for the old room is refused by the new one.
+  const refused = once(back.socket, ACTIONS.OT_ERROR);
+  back.socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    epoch: started.epoch,
+    message: { type: 'op', revision: started.revision + 1, seq: 1, op: deleting(0, 5) },
+  });
+  assert.equal((await refused).code, 'wrong-epoch');
+  assert.equal(otRooms.document(roomId), now.document);
+
+  // Asking to be caught up without saying which room it has is answered the same way.
+  const unsaid = once(back.socket, ACTIONS.INIT);
+  back.socket.emit(ACTIONS.RESYNC, { roomId, revision: now.revision });
+  assert.equal((await unsaid).epoch, reopened.epoch);
+});
+
+test('a room takes so many people and no more, and says so to the next', async () => {
+  const { roomId } = await createInterview();
+  const inside = await Promise.all(Array.from({ length: MAX_ROOM_PEOPLE }, (_, i) => join(roomId, `guest ${i}`)));
+  // Arriving together, so whichever of them was let in last saw all of them.
+  assert.equal(Math.max(...inside.map(({ joined }) => joined.clients.length)), MAX_ROOM_PEOPLE);
+
+  const late = await stranger();
+  const told = [];
+  for (const { socket } of inside.slice(0, 3)) socket.on(ACTIONS.JOINED, (joined) => told.push(joined));
+  const answer = await late.emitWithAck(ACTIONS.JOIN, { roomId, username: 'one too many' });
+  assert.equal(answer.full, true);
+  assert.match(answer.reason, new RegExp(String(MAX_ROOM_PEOPLE)));
+  // Not in it by another door: no text, and nobody was told they had arrived.
+  const refused = once(late, ACTIONS.OT_ERROR);
+  late.emit(ACTIONS.SYNC, { roomId });
+  assert.equal((await refused).code, 'not-in-room');
+  assert.deepEqual(told, []);
+
+  // Several at once are all refused: none of them is the last one in.
+  const more = await Promise.all(Array.from({ length: 5 }, () => stranger()));
+  const answers = await Promise.all(more.map((socket) => socket.emitWithAck(ACTIONS.JOIN, { roomId, username: 'late' })));
+  assert.deepEqual(answers.map((each) => each.full), [true, true, true, true, true]);
+
+  // Somebody already in it, asking again, is not one more.
+  assert.deepEqual(await inside[0].socket.emitWithAck(ACTIONS.JOIN, { roomId, username: 'guest 0' }), { joined: true });
+
+  // And when one of them goes, there is room for one.
+  inside[1].socket.close();
+  await quiet();
+  assert.deepEqual(await late.emitWithAck(ACTIONS.JOIN, { roomId, username: 'one too many' }), { joined: true });
+  assert.equal((await more[0].emitWithAck(ACTIONS.JOIN, { roomId, username: 'late' })).full, true);
+});
+
+test('the number a recording knows a connection by is not one a restarted server would give out again', async () => {
+  const { roomId, cookie } = await createInterview();
+  const people = [];
+  for (const name of ['sam', 'priya', 'lee']) {
+    const { socket } = await join(roomId, name);
+    await open(socket, roomId);
+    people.push(socket);
+  }
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  const numbers = recorded.events.filter(({ kind }) => kind === 'joined').map(({ who }) => who);
+
+  assert.equal(new Set(numbers).size, 3);
+  for (const who of numbers) {
+    // Counted up from one by each process, the second server's first
+    // arrival was the first server's first arrival to anybody watching back.
+    assert.ok(Number.isSafeInteger(who) && who >= 2 ** 32, `${who} is a number a counter would reach`);
+  }
+});
+
+test('where a cursor is, as kept for whoever arrives next, is a cursor and nothing else', async () => {
+  const { roomId } = await createInterview();
+  const mover = await join(roomId, 'sam');
+  await open(mover.socket, roomId);
+  mover.socket.emit(ACTIONS.CURSOR, {
+    roomId,
+    selection: { anchor: 1, head: 2, cargo: 'x'.repeat(50000) },
+    revision: 0,
+    username: 'priya',
+    cargo: 'y'.repeat(50000),
+  });
+  await quiet();
+
+  const arriving = await join(roomId, 'lee');
+  const { cursors } = await open(arriving.socket, roomId);
+  assert.deepEqual(cursors, [{ socketId: mover.socket.id, selection: { anchor: 1, head: 2 }, revision: 0, username: 'sam' }]);
+
+  // The module on its own, handed something no caller here would hand it.
+  otRooms.cursor(roomId, mover.socket.id, { selection: { anchor: 3, head: 3, cargo: 'x' }, revision: 1, username: 'sam', cargo: 'y' });
+  otRooms.cursor(roomId, mover.socket.id, { selection: { anchor: 'here', head: 3 }, revision: 1 });
+  const again = once(arriving.socket, ACTIONS.MISSED);
+  arriving.socket.emit(ACTIONS.RESYNC, { roomId, revision: 0, epoch: epochOf.get(arriving.socket) });
+  assert.deepEqual((await again).cursors, [{ socketId: mover.socket.id, selection: { anchor: 3, head: 3 }, revision: 1, username: 'sam' }]);
+});
+
+test('who has been in a room is a list with an end to it', async (t) => {
+  const store = await withStore(t);
+  const { roomId } = await createInterview();
+  const keeper = await join(roomId, 'the host');
+  await open(keeper.socket, roomId);
+
+  for (let i = 0; i < MAX_REMEMBERED + 15; i++) {
+    const { socket } = await join(roomId, `passing through ${i}`);
+    await open(socket, roomId);
+    socket.close();
+  }
+  await quiet();
+
+  const kept = store.users.get(roomId);
+  assert.ok(kept.size <= MAX_REMEMBERED, `${kept.size} names are kept`);
+  assert.ok(kept.has(`passing through ${MAX_REMEMBERED + 14}`), 'the latest to arrive was not kept');
+});
+
+test('a write that fails is tried again without waiting for the next edit, and not for ever', async (t) => {
+  const store = fakeStore();
+  let writes = 0;
+  const write = store.setWithExpiration;
+  store.setWithExpiration = function counted(...args) {
+    if (String(args[0]).startsWith('ot:doc:')) writes += 1;
+    return write.apply(this, args);
+  };
+  interviews.use(store);
+  await otRooms.init(store, { lingerMs: 0, saveRetryMs: [100, 100, 100] });
+  t.after(() => {
+    interviews.use(null);
+    return otRooms.init(null, { lingerMs: 0 });
+  });
+
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const started = await open(socket, roomId);
+  store.down = true;
+  await type(socket, roomId, started.revision, 1, inserting(0, '// the last line anybody typed\n'));
+
+  // The write a moment after the edit fails, and so do the three after it. Then it stops asking.
+  await quiet(2800);
+  assert.equal(writes, 4);
+  await quiet(300);
+  assert.equal(writes, 4);
+  assert.equal(store.data.has(`ot:doc:${roomId}`), false);
+
+  // The next edit starts over, and this time the store comes back between tries.
+  await type(socket, roomId, started.revision + 1, 2, inserting(0, '// and one more\n'));
+  await quiet(2150);
+  assert.ok(writes > 4, 'the write after the edit has not been tried');
+  store.down = false;
+  await quiet(300);
+  assert.ok(JSON.parse(store.data.get(`ot:doc:${roomId}`)).document.startsWith('// and one more\n// the last line'));
+  // Written, so nothing more is owed.
+  const settled = writes;
+  await quiet(250);
+  assert.equal(writes, settled);
 });

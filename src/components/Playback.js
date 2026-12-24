@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Codemirror from 'codemirror';
 import { interviewAddress } from '../api';
+import editorBinding from '../editor-binding';
 import languages from '../languages';
 import replaying from '../replay';
 import { useModal } from './useModal';
 
 const { LANGUAGES } = languages;
+const { TEXT_OPTIONS } = editorBinding;
 const { replayOf, countBy, markersOf, describe, clock, FLAGGED, BULK_CHARS } = replaying;
 
 const SPEEDS = [1, 4, 16];
@@ -170,6 +172,8 @@ const Playback = ({ roomId, language, onClose, returnFocusTo }) => {
     useEffect(() => {
         if (!tape || !codeRef.current) return undefined;
         const editor = Codemirror(codeRef.current, {
+            // As the room's editor has it, so the text shown is the text recorded.
+            ...TEXT_OPTIONS,
             theme: 'dracula',
             lineNumbers: true,
             readOnly: true,
@@ -345,8 +349,7 @@ const Playback = ({ roomId, language, onClose, returnFocusTo }) => {
                             {list}
                         </div>
 
-                        {/* Not a <footer>: App.css pins every one of those to the bottom of the window. */}
-                        <div className="iv-dialogFoot is-replay">
+                        <footer className="iv-dialogFoot is-replay">
                             <div className="iv-replayControls">
                                 <button className="iv-button is-primary" onClick={togglePlaying} autoFocus>
                                     {playing ? 'Pause' : atEnd ? 'Play again' : 'Play'}
@@ -394,7 +397,7 @@ const Playback = ({ roomId, language, onClose, returnFocusTo }) => {
                                 are listed whatever the browser says; text sent in smaller pieces is not. A name is what
                                 somebody typed on the way in. Quiet stretches are skipped while playing.
                             </p>
-                        </div>
+                        </footer>
                     </>
                 )}
             </div>

@@ -36,6 +36,7 @@ const interviews = require('./interviews');
 const kept = require('./kept-interviews');
 const otRooms = require('./ot-rooms');
 const recording = require('./recording');
+const { said } = require('./log-line');
 
 const SAVE_EVERY_MS = 60 * 1000;
 const HOLD_MS = 5 * 60 * 1000;
@@ -102,7 +103,7 @@ async function saveAll({ holdMs = HOLD_MS } = {}) {
       // recorded, or another write begun, while that one was on its way.
       if (settled(roomId, holdMs)) recording.forget(roomId);
     } catch (error) {
-      console.warn('[recording] a recording was not written, and will be tried again:', error.message);
+      console.warn('[recording] a recording was not written, and will be tried again:', said(error));
     }
   }
   return written;
@@ -112,21 +113,29 @@ async function saveAll({ holdMs = HOLD_MS } = {}) {
  * Hold the recording of a kept interview again, if this process is not
  * holding one. Throws when there is one and it could not be read, so that
  * nothing is started in its place.
+ *
+ * @returns {Promise<boolean>} false when there is one kept and no room to
+ *   hold it. Nothing is to be started in its place then either: a recording
+ *   begun now would be written over the one that is kept.
  */
 async function restore(roomId) {
   // Held already, and about to be used: not to be let go of in the moment before it is.
   recording.touch(roomId);
-  if (recording.has(roomId) || !(await interviews.ownerOf(roomId))) return;
+  if (recording.has(roomId) || !(await interviews.ownerOf(roomId))) return true;
   const stored = await kept.recordingOf(roomId);
-  // Deleted while it was being read.
-  if (!interviews.isGone(roomId)) recording.restore(roomId, stored);
+  // None kept yet, or deleted while it was being read.
+  if (!stored || interviews.isGone(roomId)) return true;
+  // Held by now, if another asker brought it back while this one was reading.
+  return recording.restore(roomId, stored) || recording.has(roomId);
 }
 
 function start() {
   // What this module knows and `recording.js` cannot: see `inUseWhen` there.
-  recording.inUseWhen((roomId) => writing.has(roomId) || otRooms.occupied(roomId));
+  // Whether somebody is in the room it asks for itself, and never lets go of
+  // one while they are.
+  recording.inUseWhen((roomId) => writing.has(roomId));
   if (saving) return;
-  saving = setInterval(() => saveAll().catch((error) => console.warn('[recording] saving failed:', error.message)), SAVE_EVERY_MS);
+  saving = setInterval(() => saveAll().catch((error) => console.warn('[recording] saving failed:', said(error))), SAVE_EVERY_MS);
   // Not a reason to keep the process alive.
   saving.unref();
 }

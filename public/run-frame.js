@@ -45,6 +45,8 @@
 
         let maxOutput = 0;
         let sent = 0;
+        // Whether the last thing printed left its line unfinished.
+        let midLine = false;
 
         // Counted here as well as by the page, in the program's own thread,
         // because a loop that prints forever never yields: a limit applied
@@ -53,7 +55,9 @@
         const emit = (text) => {
             if (sent >= maxOutput) return;
             const piece = slice(text, 0, maxOutput - sent);
+            if (piece.length === 0) return;
             sent += piece.length;
+            midLine = slice(piece, -1) !== '\n';
             say('output', { text: piece });
         };
 
@@ -206,13 +210,75 @@
                 load('pyodide.mjs'),
                 load('pyodide.asm.mjs'),
             ]);
-            const pyodide = await loadPyodide({
-                indexURL: 'https://runtime.invalid/',
-                createPyodideModule,
-                stdout: (line) => emit(`${line}\n`),
-                stderr: (line) => emit(`${line}\n`),
-            });
-            return (code) => pyodide.runPythonAsync(code);
+            const pyodide = await loadPyodide({ indexURL: 'https://runtime.invalid/', createPyodideModule });
+            const flush = printAsWritten(pyodide);
+            // Flushed before the error is reported, so that what the program
+            // said before it failed comes before the traceback.
+            return async (code) => {
+                try {
+                    await pyodide.runPythonAsync(code);
+                } finally {
+                    flush();
+                }
+            };
+        }
+
+        /*
+         * Python's output, passed on as it is written and not a line at a
+         * time. Pyodide can call back with each finished line, which is how
+         * this used to be done, and a line never finished was never passed
+         * on: `print("Enter a number: ", end="")` printed nothing, and a
+         * program stopped by the time limit lost the last thing it said. The
+         * line was held in two places, so two things are changed. Pyodide is
+         * given the bytes as they reach it, and Python's own two streams are
+         * replaced with ones that keep nothing back, so that they reach it at
+         * once and in the order they were written: nothing is left to be
+         * handed over when the Worker is stopped.
+         *
+         * The streams Python started with are left where they are, under
+         * `sys.__stdout__` and `sys.__stderr__`. Let go of, they would close
+         * the output on their way out.
+         *
+         * @returns {() => void} hands over what is still held: by a stream
+         *   the program made for itself, or by the two just mentioned
+         */
+        function printAsWritten(pyodide) {
+            for (const set of ['setStdout', 'setStderr']) {
+                // One each, because a character can arrive in two halves.
+                const decoder = new TextDecoder();
+                pyodide[set]({
+                    write: (bytes) => {
+                        emit(decoder.decode(bytes, { stream: true }));
+                        return bytes.length;
+                    },
+                });
+            }
+            // In a namespace of its own, so the program's is as it would be.
+            const own = pyodide.globals.get('dict')();
+            pyodide.runPython(
+                [
+                    'import io, sys',
+                    'def unbuffered(fd, was):',
+                    '    raw = io.FileIO(fd, "w", closefd=False)',
+                    '    return io.TextIOWrapper(raw, encoding="utf-8", errors=was.errors, write_through=True)',
+                    'sys.stdout = unbuffered(1, sys.stdout)',
+                    'sys.stderr = unbuffered(2, sys.stderr)',
+                    'def flush():',
+                    '    for name in ("stdout", "stderr", "__stdout__", "__stderr__"):',
+                    '        try:',
+                    '            getattr(sys, name).flush()',
+                    '        except Exception:',
+                    '            pass',
+                ].join('\n'),
+                { globals: own }
+            );
+            const flush = own.get('flush');
+            return () => {
+                // A program can leave Python in no state to be asked anything.
+                try {
+                    flush();
+                } catch {}
+            };
         }
 
         // Pyodide's traceback opens with the frames of its own loader, which
@@ -224,9 +290,10 @@
             return first > 1 ? [lines[0], ...lines.slice(first)].join('\n') : lines.join('\n');
         };
 
-        // A Python error's message is already the whole traceback.
+        // A Python error's message is already the whole traceback. On a line
+        // of its own, whatever the program had left unfinished.
         const report = (error) =>
-            emit(`${error?.name === 'PythonError' ? ownFrames(error.message) : show(error)}\n`);
+            emit(`${midLine ? '\n' : ''}${error?.name === 'PythonError' ? ownFrames(error.message) : show(error)}\n`);
         const done = (status) => say('done', { status });
 
         /*

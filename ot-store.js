@@ -38,6 +38,8 @@
  */
 
 const { createHash } = require('node:crypto');
+const { said } = require('./log-line');
+const { MAX_REMEMBERED } = require('./src/limits');
 
 const KEY = (roomId) => `ot:doc:${roomId}`;
 
@@ -104,7 +106,7 @@ async function load(roomId) {
   const before = await loadFromRedis(roomId);
   if (before && !(await kept.saveDocument(roomId, before))) throw new Error('the code of a kept interview could not be carried over');
   // Not worth failing to open a room over: unnoted, it is looked for again.
-  if (!before) await kept.nothingToCarry(roomId).catch((error) => console.warn('[ot-store] a note was not made:', error.message));
+  if (!before) await kept.nothingToCarry(roomId).catch((error) => console.warn('[ot-store] a note was not made:', said(error)));
   return before;
 }
 
@@ -150,7 +152,7 @@ async function save(roomId, { document, revision }) {
     try {
       return await kept.saveDocument(roomId, { document, revision });
     } catch (error) {
-      console.warn(`[ot-store] keeping failed for room ${tag(roomId)}:`, error.message);
+      console.warn(`[ot-store] keeping failed for room ${tag(roomId)}:`, said(error));
       return false;
     }
   }
@@ -159,7 +161,7 @@ async function save(roomId, { document, revision }) {
     const value = JSON.stringify({ document, revision, at: new Date().toISOString() });
     return await redis.setWithExpiration(KEY(roomId), value, TTL_SECONDS);
   } catch (error) {
-    console.warn(`[ot-store] save failed for room ${tag(roomId)}:`, error.message);
+    console.warn(`[ot-store] save failed for room ${tag(roomId)}:`, said(error));
     return false;
   }
 }
@@ -190,13 +192,19 @@ const keeps = (roomId) => enabled || Boolean(kept?.owns(roomId));
  *
  * Fire-and-forget. Nobody is waiting on this and a failure means one missing
  * line in a sidebar.
+ *
+ * And no more than MAX_REMEMBERED of them. A name is whatever somebody typed
+ * on the way in, and anybody can come in again under another: the list grew
+ * by one for each, with nothing to stop it, and all of it was read back and
+ * sorted every time anybody opened the room. Past the limit, whoever was
+ * here longest ago is forgotten first.
  */
 function recordParticipant(roomId, username) {
   if (!enabled || kept?.gone(roomId)) return;
   Promise.resolve()
-    .then(() => redis.addUserToRoom(roomId, username, { lastSeen: new Date().toISOString() }))
+    .then(() => redis.addUserToRoom(roomId, username, { lastSeen: new Date().toISOString() }, MAX_REMEMBERED))
     .then(() => redis.client?.expire?.(`room:${roomId}:users`, TTL_SECONDS))
-    .catch((error) => console.warn(`[ot-store] participant record failed:`, error.message));
+    .catch((error) => console.warn(`[ot-store] participant record failed:`, said(error)));
 }
 
 /**
@@ -216,7 +224,7 @@ async function participants(roomId) {
       .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)))
       .slice(0, 20);
   } catch (error) {
-    console.warn(`[ot-store] participants failed for room ${tag(roomId)}:`, error.message);
+    console.warn(`[ot-store] participants failed for room ${tag(roomId)}:`, said(error));
     return [];
   }
 }

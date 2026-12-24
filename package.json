@@ -2,8 +2,9 @@
   "name": "realtime-editor",
   "version": "0.1.0",
   "private": true,
+  "proxy": "http://localhost:5000",
   "engines": {
-    "node": ">=18.0.0 <23.0.0",
+    "node": ">=22.0.0 <23.0.0",
     "npm": ">=8.0.0"
   },
   "dependencies": {
@@ -23,39 +24,26 @@
     "react-router-dom": "^6.2.1",
     "react-scripts": "5.0.1",
     "socket.io": "^4.4.1",
-    "socket.io-client": "^4.4.1",
-    "web-vitals": "^2.1.4",
-    "winston": "^3.8.2",
-    "winston-daily-rotate-file": "^4.7.1"
+    "socket.io-client": "^4.4.1"
   },
   "scripts": {
-    "start:front": "react-scripts start",
+    "start:front": "PUBLIC_URL= react-scripts start",
     "start": "npm run build && node server.js",
     "start:ai": "node server.js",
-    "start:redis": "redis-server --port 6379",
-    "start:dev": "concurrently \"npm run start:redis\" \"nodemon server.js\"",
-    "build": "GENERATE_SOURCEMAP=false react-scripts build",
-    "build:react": "GENERATE_SOURCEMAP=false react-scripts build",
-    "build:ci": "GENERATE_SOURCEMAP=false react-scripts build",
-    "build:simple": "SKIP_PREFLIGHT_CHECK=true GENERATE_SOURCEMAP=false DISABLE_ESLINT_PLUGIN=true react-scripts build",
-    "build:render": "SKIP_PREFLIGHT_CHECK=true CI=false GENERATE_SOURCEMAP=false DISABLE_ESLINT_PLUGIN=true react-scripts build",
-    "build:no-check": "SKIP_PREFLIGHT_CHECK=true TSC_COMPILE_ON_ERROR=true DISABLE_ESLINT_PLUGIN=true react-scripts build",
+    "build": "PUBLIC_URL= GENERATE_SOURCEMAP=false react-scripts build",
+    "build:react": "PUBLIC_URL= GENERATE_SOURCEMAP=false react-scripts build",
     "dev": "nodemon dev-server.js",
     "test": "npm run test:server",
     "docker:build": "docker build -t interview-room .",
-    "docker:run": "docker run -p 10000:10000 interview-room",
+    "docker:run": "docker run --rm -p 10000:10000 interview-room",
     "test:convergence": "node test-convergence.mjs",
-    "test:server": "node --test services/*.test.js ./*.test.js",
+    "test:server": "node --test --test-timeout=120000 services/*.test.js ./*.test.js",
     "test:browser": "node e2e/two-people.mjs",
     "test:accounts": "node e2e/accounts.mjs",
     "chaos": "node chaos/chaos.mjs",
-    "chaos:selftest": "SELFTEST=1 node chaos/chaos.mjs"
-  },
-  "eslintConfig": {
-    "extends": [
-      "react-app",
-      "react-app/jest"
-    ]
+    "chaos:selftest": "SELFTEST=1 node chaos/chaos.mjs",
+    "test:ci": "node scripts/test-no-skips.js",
+    "audit:server": "node scripts/audit-server.js"
   },
   "browserslist": {
     "production": [
@@ -71,14 +59,18 @@
   },
   "devDependencies": {
     "@babel/plugin-proposal-private-property-in-object": "^7.21.11",
-    "concurrently": "^7.6.0",
-    "nodemon": "^2.0.15"
+    "nodemon": "^2.0.15",
+    "jsdom": "^16.7.0"
   },
   "overrides": {
     "react-scripts": {
       "@typescript-eslint/eslint-plugin": "^5.0.0",
       "@typescript-eslint/parser": "^5.0.0",
       "typescript": "^4.9.5"
-    }
+    },
+    "engine.io": "6.6.12",
+    "engine.io-client": "6.6.8",
+    "socket.io-adapter": "2.5.8",
+    "proxy-addr": "2.0.8"
   }
 }

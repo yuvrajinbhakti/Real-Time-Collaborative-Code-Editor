@@ -390,3 +390,63 @@ test('removing an account removes its sessions and any link on its way', needsPo
   }
   assert.equal((await db.query('SELECT count(*) FROM sessions WHERE account_id = $1', [account.id])).rows[0].count, '0');
 });
+
+test('what is old is tidied away soon after starting, and not only an hour later', needsPostgres, async () => {
+  const account = await accounts.redeemLink(await linkFor('restarted@example.com'));
+  await accounts.startSession(account.id);
+  await db.query(`UPDATE sessions SET created_at = now() - make_interval(hours => $1) WHERE account_id = $2`, [accounts.SESSION_HOURS + 1, account.id]);
+  const sessions = async () => Number((await db.query('SELECT count(*) FROM sessions WHERE account_id = $1', [account.id])).rows[0].count);
+  assert.equal(await sessions(), 1);
+
+  // As a host that restarts this process more often than hourly does, over and over.
+  await accounts.stop();
+  const started = Date.now();
+  assert.equal(await accounts.start(env(), { tidySoonMs: 50 }), true);
+  // Starting did not wait for it.
+  assert.equal(await sessions(), 1);
+  assert.ok(Date.now() - started < 5000);
+  for (let waited = 0; waited < 300 && (await sessions()) > 0; waited += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(await sessions(), 0);
+});
+
+test('tidying that fails soon after starting is said, and stops nothing', needsPostgres, async (t) => {
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...said) => warned.push(said.join(' '));
+  t.after(() => {
+    console.warn = warn;
+  });
+  await accounts.stop();
+  assert.equal(await accounts.start(env(), { tidySoonMs: 20 }), true);
+  // The table it would begin with is not there when it runs.
+  await db.query('ALTER TABLE sign_in_links RENAME TO sign_in_links_away');
+  for (let waited = 0; waited < 300 && warned.length === 0; waited += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  await db.query('ALTER TABLE sign_in_links_away RENAME TO sign_in_links');
+  assert.match(warned.join('\n'), /tidying failed/);
+  // And the site is as it was.
+  assert.ok(await accounts.redeemLink(await linkFor('after-a-failure@example.com')));
+});
+
+test('a connection a transaction failed on is closed, and not handed to whoever asks next', needsPostgres, async () => {
+  const backend = async (client) => (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const open = async (pid) => Number((await db.query('SELECT count(*) FROM pg_stat_activity WHERE pid = $1', [pid])).rows[0].count);
+
+  // One that worked goes back to be used again.
+  const worked = await db.transaction(backend);
+  assert.equal(await open(worked), 1);
+
+  let failedOn;
+  await assert.rejects(
+    db.transaction(async (client) => {
+      failedOn = await backend(client);
+      throw new Error('part of the way through');
+    }),
+    /part of the way through/
+  );
+  // Closing takes the server a moment to notice.
+  for (let waited = 0; waited < 300 && (await open(failedOn)) > 0; waited += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(await open(failedOn), 0, 'the connection is still open, in whatever state the failure left it');
+
+  // And the next transaction is none the worse for it.
+  assert.ok(await db.transaction(backend));
+});
