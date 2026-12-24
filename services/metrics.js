@@ -1,9 +1,9 @@
 /**
  * The metrics Prometheus was already configured to scrape.
  *
- * `prometheus.yml` has scraped `app:5000/metrics` every fifteen seconds since it
- * was written, `load-test.yml` hits the same path, and `prom-client` has been a
- * dependency the whole time — but no route ever served it. The scrape target did
+ * A `prometheus.yml` in this repository scraped `app:5000/metrics` every fifteen
+ * seconds from the day it was written, a load test hit the same path, and
+ * `prom-client` was a dependency the whole time — but no route ever served it. The scrape target did
  * not exist, so the dashboards had nothing behind them.
  *
  * That matters more here than it would elsewhere, because the write-up for this

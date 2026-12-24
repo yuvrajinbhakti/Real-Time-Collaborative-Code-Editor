@@ -1,9 +1,6 @@
 /**
  * The interview room.
  *
- * Its own file, imported by InterviewPage, because src/pages/superset.css is
- * not imported by anything and styles added there silently do nothing.
- *
  * Three regions: who is here, the editor, and what the code printed. The
  * editor takes whatever height is left, so the output never pushes the Run
  * button or the code off the screen.

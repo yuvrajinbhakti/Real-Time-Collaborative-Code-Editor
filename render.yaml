@@ -12,8 +12,9 @@ services:
     env:
       # Pinned, not a floor. `engines.node: ">=18"` let Render resolve to the
       # newest Node (26), whose npm validates the lockfile against every
-      # platform — and this lockfile only carries darwin-arm64 binaries for
-      # sharp and msgpackr, so `npm ci` refused to install.
+      # platform — and the lockfile then carried only darwin-arm64 binaries
+      # for two packages, so `npm ci` refused to install. Those packages are
+      # gone; the pin stays, because a floor is still not a version.
       - key: NODE_VERSION
         value: "22"
       - key: NODE_ENV
@@ -70,9 +71,6 @@ services:
         - "*.js"
         - config/**
         - services/**
-        - routes/**
-        - middleware/**
-        - models/**
         - build/**
       ignoredPaths:
         - "*.md"
@@ -80,7 +78,6 @@ services:
         - "debug*"
         - "fix*"
         - "Dockerfile*"
-        - docker-compose*
         - logs/**
         - node_modules/**
         - .git/** 

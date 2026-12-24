@@ -9,7 +9,7 @@ holding the same document as the server?
 
 ## Why a load test cannot answer that
 
-The load test in `load-test.yml` measures whether the server keeps up. It has
+A load test measures whether the server keeps up. It has
 no idea what the right answer is. Two clients finishing a session with
 different documents is not an error, a timeout or a dropped connection — it is
 two successful requests. The graphs stay green while the text quietly rots.
@@ -130,14 +130,11 @@ failure is still there is not known.
 
 ## Infrastructure chaos
 
-The harness breaks the network. To break the infrastructure underneath it, run
-either of these from a third shell while a long run is in flight — clients
-treat it as a disconnection and rejoin:
-
-```bash
-docker compose restart redis
-docker compose restart app          # with more than one app replica
-```
+The harness breaks the network. To break the infrastructure underneath it,
+restart Redis or the server from a third shell while a long run is in flight —
+clients treat it as a disconnection and rejoin. The server needs `REDIS_URL`
+for this: without a store the room goes when the server does.
+`restart.test.js` does a small version of it on every run of the server tests.
 
 The assertion does not change: when it settles, everyone agrees with the
 server.

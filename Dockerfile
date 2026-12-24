@@ -1,7 +1,7 @@
 # Render-Optimized Dockerfile for Real-Time Collaborative Code Editor
 # Single-stage build optimized for Render deployment platform
 
-FROM node:18-alpine
+FROM node:22-alpine
 
 # Install system dependencies
 RUN apk add --no-cache \
