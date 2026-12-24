@@ -4,8 +4,6 @@ const logger = require('./logger');
 
 class RedisService {
   constructor() {
-    this.publisher = null;
-    this.subscriber = null;
     this.client = null;
     // null until the first connection has been made or has failed.
     this.isConnected = null;
@@ -76,144 +74,15 @@ class RedisService {
     }
   }
 
-  /**
-   * A connection of its own for publishing or for subscribing, made when it is
-   * first wanted. Nothing the server runs wants either, and each used to be
-   * opened at the start and kept reconnecting through an outage for nobody.
-   */
-  another(name) {
-    if (!this[name]) {
-      this[name] = new Redis(...this.connectionArgs());
-      this[name].on('error', (error) => logger.error(`Redis ${name} error:`, error.message));
-    }
-    return this[name];
-  }
-
-  // Pub/Sub methods for room-based messaging
-  async publishToRoom(roomId, event, data) {
-    if (!this.isConnected) {
-      logger.warn('Redis not connected, skipping publish');
-      return false;
-    }
-
-    try {
-      const message = JSON.stringify({
-        event,
-        data,
-        timestamp: Date.now(),
-        roomId
-      });
-
-      await this.another('publisher').publish(`room:${roomId}`, message);
-      logger.debug(`Published to room:${roomId}`, { event, data });
-      return true;
-    } catch (error) {
-      logger.error('Failed to publish message:', error);
-      return false;
-    }
-  }
-
-  async subscribeToRoom(roomId, callback) {
-    if (!this.isConnected) {
-      logger.warn('Redis not connected, cannot subscribe');
-      return false;
-    }
-
-    try {
-      await this.another('subscriber').subscribe(`room:${roomId}`);
-      
-      this.subscriber.on('message', (channel, message) => {
-        if (channel === `room:${roomId}`) {
-          try {
-            const parsedMessage = JSON.parse(message);
-            callback(parsedMessage);
-          } catch (error) {
-            logger.error('Failed to parse Redis message:', error);
-          }
-        }
-      });
-
-      logger.debug(`Subscribed to room:${roomId}`);
-      return true;
-    } catch (error) {
-      logger.error('Failed to subscribe to room:', error);
-      return false;
-    }
-  }
-
-  async unsubscribeFromRoom(roomId) {
-    if (!this.subscriber) return false;
-
-    try {
-      await this.subscriber.unsubscribe(`room:${roomId}`);
-      logger.debug(`Unsubscribed from room:${roomId}`);
-      return true;
-    } catch (error) {
-      logger.error('Failed to unsubscribe from room:', error);
-      return false;
-    }
-  }
-
-  // Key-value operations for session management
-  async setUserSession(userId, sessionData, ttl = 3600) {
-    if (!this.client) return false;
-
-    try {
-      await this.client.setex(`user:${userId}`, ttl, JSON.stringify(sessionData));
-      return true;
-    } catch (error) {
-      logger.error('Failed to set user session:', error);
-      return false;
-    }
-  }
-
-  async getUserSession(userId) {
-    if (!this.client) return null;
-
-    try {
-      const data = await this.client.get(`user:${userId}`);
-      return data ? JSON.parse(data) : null;
-    } catch (error) {
-      logger.error('Failed to get user session:', error);
-      return null;
-    }
-  }
-
-  async deleteUserSession(userId) {
-    if (!this.client) return false;
-
-    try {
-      await this.client.del(`user:${userId}`);
-      return true;
-    } catch (error) {
-      logger.error('Failed to delete user session:', error);
-      return false;
-    }
-  }
-
   // Room management
   async addUserToRoom(roomId, userId, userData) {
     if (!this.client) return false;
 
     try {
       await this.client.hset(`room:${roomId}:users`, userId, JSON.stringify(userData));
-      await this.client.sadd(`user:${userId}:rooms`, roomId);
       return true;
     } catch (error) {
-      logger.error('Failed to add user to room:', error);
-      return false;
-    }
-  }
-
-  async removeUserFromRoom(roomId, userId) {
-    if (!this.client) return false;
-
-    try {
-      await this.client.hdel(`room:${roomId}:users`, userId);
-      await this.client.srem(`user:${userId}:rooms`, roomId);
-      return true;
-    } catch (error) {
-      logger.error('Failed to remove user from room:', error);
+      logger.error('Failed to add user to room:', error.message);
       return false;
     }
   }
@@ -228,21 +97,8 @@ class RedisService {
         ...JSON.parse(userData)
       }));
     } catch (error) {
-      logger.error('Failed to get room users:', error);
+      logger.error('Failed to get room users:', error.message);
       return [];
-    }
-  }
-
-  // Health check
-  async healthCheck() {
-    if (!this.client) return false;
-
-    try {
-      const result = await this.client.ping();
-      return result === 'PONG';
-    } catch (error) {
-      logger.error('Redis health check failed:', error);
-      return false;
     }
   }
 
@@ -254,7 +110,7 @@ class RedisService {
       await this.client.setex(key, expireInSeconds, value);
       return true;
     } catch (error) {
-      logger.error('Redis setWithExpiration failed:', error);
+      logger.error('Redis setWithExpiration failed:', error.message);
       return false;
     }
   }
@@ -271,63 +127,6 @@ class RedisService {
     if (!this.client) throw new Error('Redis is not set up');
     return this.client.get(key);
   }
-
-  // Add to list
-  async addToList(key, value) {
-    if (!this.client) return false;
-    
-    try {
-      await this.client.lpush(key, value);
-      return true;
-    } catch (error) {
-      logger.error('Redis addToList failed:', error);
-      return false;
-    }
-  }
-
-  // Get list range
-  async getList(key, start = 0, end = -1) {
-    if (!this.client) return [];
-    
-    try {
-      return await this.client.lrange(key, start, end);
-    } catch (error) {
-      logger.error('Redis getList failed:', error);
-      return [];
-    }
-  }
-
-  // Metrics
-  async getMetrics() {
-    if (!this.client) return null;
-
-    try {
-      const info = await this.client.info();
-      const memory = await this.client.info('memory');
-      
-      return {
-        connected: this.isConnected,
-        info,
-        memory
-      };
-    } catch (error) {
-      logger.error('Failed to get Redis metrics:', error);
-      return null;
-    }
-  }
-
-  async disconnect() {
-    try {
-      if (this.client) await this.client.disconnect();
-      if (this.publisher) await this.publisher.disconnect();
-      if (this.subscriber) await this.subscriber.disconnect();
-      
-      this.isConnected = false;
-      logger.info('Redis service disconnected');
-    } catch (error) {
-      logger.error('Error disconnecting Redis:', error);
-    }
-  }
 }
 
-module.exports = new RedisService(); 
+module.exports = new RedisService();

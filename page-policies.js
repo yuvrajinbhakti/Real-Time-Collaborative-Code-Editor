@@ -65,13 +65,34 @@ const PYODIDE_FILES = new Set([
   'pyodide-lock.json',
 ]);
 
-/** Call before any route or static middleware, so every page gets a policy. */
+/** A year: from the first visit over https, a browser asks over nothing else. */
+const HTTPS_ONLY = 'max-age=31536000';
+
+const isApi = (req) => /^\/api(\/|$)/i.test(req.path);
+
+/**
+ * Call before any route or static middleware, so every answer gets these.
+ *
+ * Everything gets the application's policy here. The run frame's own is put
+ * on by `serveBuild`, when that file is the one being sent: it used to be
+ * chosen here by comparing the address, and `//run-frame.html` is the same
+ * file at an address that did not compare equal. It was then served with the
+ * application's policy, which has no sandbox in it.
+ */
 function attach(app) {
+  // Which framework this is, is nobody's business but an attacker's.
+  app.disable('x-powered-by');
+
   app.use((req, res, next) => {
-    res.setHeader(
-      'Content-Security-Policy',
-      req.path === '/run-frame.html' ? FRAME_POLICY : APP_POLICY
-    );
+    res.setHeader('Content-Security-Policy', APP_POLICY);
+    // A file is what the server says it is, not what a browser guesses from its contents.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // The address of an interview is the way into it, and goes to no other site.
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    // `secure` is the proxy's word for it, and is believed only as far as `trust proxy` says.
+    if (req.secure) res.setHeader('Strict-Transport-Security', HTTPS_ONLY);
+    // Code, notes and recordings: kept by the server, and by nothing between it and the page.
+    if (isApi(req)) res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
@@ -94,14 +115,52 @@ function attach(app) {
  * were sent with `max-age=0`, and every visit asked for all of them again.
  * index.html names them, has no hash of its own, and is asked for each time.
  *
- * One that is not there is a 404. The catch-all after this used to answer
- * with the page itself, as a 200: a script whose contents were HTML, which
- * is what a browser holding last week's page gets after a deploy.
+ * One that is not there is a 404. The catch-all used to answer with the page
+ * itself, as a 200: a script whose contents were HTML, which is what a
+ * browser holding last week's page gets after a deploy.
+ *
+ * Call after every route: any other address is the page, which works out
+ * for itself what is at it, and whatever went wrong on the way is answered
+ * last of all.
  */
 function serveBuild(app, dir) {
   app.use('/static', express.static(path.join(dir, 'static'), { immutable: true, maxAge: '1y' }));
   app.use('/static', (req, res) => res.status(404).end());
-  app.use(express.static(dir));
+  app.use(express.static(dir, { setHeaders: wallInTheFrame }));
+  app.get('*', (req, res) => res.sendFile(path.join(dir, 'index.html')));
+  app.use(refuseQuietly);
+}
+
+const REFUSALS = { 404: 'There is nothing at this address.', 413: 'That request is too large.' };
+
+/**
+ * In place of Express's own way with an error nobody handled, which is to
+ * print it. An error made out of a request quotes the request: a body that
+ * would not parse is printed as far as the parser got, and an address that
+ * would not decode is printed whole. So the kind of error is logged, for
+ * the ones that are this server's fault, and never what it says.
+ */
+// Four arguments, used or not: that is how Express knows this one is for errors.
+function refuseQuietly(error, req, res, next) {
+  const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+  if (status >= 500) console.error(`[http] ${req.method} failed (${error?.name ?? 'unknown'})`);
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  const message = status >= 500 ? 'Something went wrong.' : REFUSALS[status] ?? 'That request could not be read.';
+  res.status(status).json({ success: false, message });
+}
+
+/**
+ * By the file being sent, not by the address it was asked for at: there is
+ * more than one way to spell an address, and on some disks more than one way
+ * to spell a file.
+ */
+function wallInTheFrame(res, file) {
+  if (path.basename(file).toLowerCase() === 'run-frame.html') {
+    res.setHeader('Content-Security-Policy', FRAME_POLICY);
+  }
 }
 
 module.exports = { attach, serveBuild };

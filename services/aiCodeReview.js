@@ -284,7 +284,8 @@ Focus on providing actionable feedback that helps improve code quality.
       }
     }
     if (analysis === null || typeof analysis !== 'object' || Array.isArray(analysis)) {
-      console.error('AI review reply was not a review:', String(aiResponse).slice(0, 200));
+      // How much came, not what: a reply quotes the code it was sent.
+      console.error(`AI review reply was not a review (${String(aiResponse).length} characters)`);
       throw failure('The review could not be read', 'unreadable');
     }
 

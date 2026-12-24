@@ -21,18 +21,40 @@
     /* Everything in this function runs inside the Worker. It is turned into
        source text below, so it can refer to nothing outside itself. */
     function workerMain() {
+        /*
+         * A program runs in here beside this code, and can change anything
+         * this code looks up after it has started: a method of String, the
+         * timers, the clock. So nothing that has to be true is decided here.
+         * How long a program took, how much it may print and when it is
+         * stopped are the page's to say, outside, where no program runs.
+         * This code says only what was printed and whether the program
+         * ended, which a program can say for itself by printing and ending.
+         *
+         * What is done here is so that it says them in one way only. The way
+         * out is taken before there is a program and removed from everything
+         * a program can reach it from, and each message carries a key the
+         * page made and told only this code. Not strict mode: where the
+         * function cannot be removed that fails quietly, and the key is what
+         * is left.
+         */
+        const post = self.postMessage.bind(self);
+        const slice = Function.prototype.call.bind(String.prototype.slice);
+        for (let scope = self; scope; scope = Object.getPrototypeOf(scope)) delete scope.postMessage;
+        let key = null;
+        const say = (type, rest) => post({ ...rest, type, key });
+
         let maxOutput = 0;
         let sent = 0;
 
-        // Counted here, in the program's own thread, because a loop that
-        // prints forever never yields: a limit applied anywhere else would be
-        // applied after the messages had already been queued.
+        // Counted here as well as by the page, in the program's own thread,
+        // because a loop that prints forever never yields: a limit applied
+        // only outside would be applied after the messages had been queued.
+        // `slice` is String's own, from before the program could replace it.
         const emit = (text) => {
             if (sent >= maxOutput) return;
-            const piece = text.slice(0, maxOutput - sent);
+            const piece = slice(text, 0, maxOutput - sent);
             sent += piece.length;
-            self.postMessage({ type: 'output', text: piece });
-            if (sent >= maxOutput) self.postMessage({ type: 'truncated' });
+            say('output', { text: piece });
         };
 
         const show = (value) => {
@@ -49,10 +71,6 @@
             console[level] = (...values) => emit(`${values.map(show).join(' ')}\n`);
         }
 
-        // When the program itself began, which is what its duration is
-        // measured from: not the parsing, and not starting Python.
-        let began = 0;
-
         /*
          * No eval. The program becomes a script of its own and is loaded like
          * one, which is what lets this page's policy forbid eval outright. It is
@@ -62,14 +80,6 @@
          * anything.
          */
         async function runJavaScript(code) {
-            const url = URL.createObjectURL(
-                new Blob([`self.__program = async () => {\n${code}\n};`], { type: 'text/javascript' })
-            );
-            try {
-                importScripts(url);
-            } finally {
-                URL.revokeObjectURL(url);
-            }
             // A promise that failed with nobody waiting for it. It used to
             // fail in silence, and the program was reported as having finished.
             // Listened for from here, so that it is only this program's.
@@ -78,8 +88,17 @@
                 report(event.reason);
                 done('error');
             });
+            // Both before the program is loaded, not after: its text can close
+            // the function it is wrapped in, and what follows runs as it loads.
             const idle = countTimers();
-            began = performance.now();
+            const url = URL.createObjectURL(
+                new Blob([`self.__program = async () => {\n${code}\n};`], { type: 'text/javascript' })
+            );
+            try {
+                importScripts(url);
+            } finally {
+                URL.revokeObjectURL(url);
+            }
             await self.__program();
             await idle();
         }
@@ -193,10 +212,7 @@
                 stdout: (line) => emit(`${line}\n`),
                 stderr: (line) => emit(`${line}\n`),
             });
-            return async (code) => {
-                began = performance.now();
-                await pyodide.runPythonAsync(code);
-            };
+            return (code) => pyodide.runPythonAsync(code);
         }
 
         // Pyodide's traceback opens with the frames of its own loader, which
@@ -211,22 +227,33 @@
         // A Python error's message is already the whole traceback.
         const report = (error) =>
             emit(`${error?.name === 'PythonError' ? ownFrames(error.message) : show(error)}\n`);
-        const done = (status) =>
-            self.postMessage({ type: 'done', status, durationMs: began ? performance.now() - began : 0 });
+        const done = (status) => say('done', { status });
 
+        /*
+         * Told twice, each once. This used to be `self.onmessage`, which a
+         * program could call: handed an empty program, it reported a clean
+         * finish while the real one was still running. A listener cannot be
+         * called from outside, an event made to look like the page's can
+         * still be sent to it, and by then both have been heard.
+         */
         let run = null;
-        self.onmessage = async ({ data }) => {
-            if (data.type === 'prepare') {
+        let told = false;
+        let handed = false;
+        self.addEventListener('message', async ({ data }) => {
+            if (data.type === 'prepare' && !told) {
+                told = true;
+                key = data.key;
                 maxOutput = data.maxOutput;
                 try {
                     run = data.language === 'python' ? await startPython(data.runtime) : runJavaScript;
-                    self.postMessage({ type: 'prepared' });
+                    say('prepared');
                 } catch (error) {
                     // There will be no program now, so this is how it ends.
                     report(error);
                     done('error');
                 }
-            } else if (data.type === 'run') {
+            } else if (data.type === 'run' && !handed) {
+                handed = true;
                 try {
                     await run(data.code);
                     done('ok');
@@ -235,7 +262,7 @@
                     done('error');
                 }
             }
-        };
+        });
     }
 
     const tell = (message) => window.parent.postMessage(message, '*');
@@ -248,35 +275,64 @@
     // not used twice.
     let stage = 'loaded';
 
-    const finish = (message) => {
+    // Kept here, where no program runs: how much may be printed, how much
+    // has been, and when the program was handed over.
+    let limit = 0;
+    let printed = 0;
+    let handedOver = 0;
+
+    const finish = (status, durationMs = handedOver ? performance.now() - handedOver : 0) => {
         stage = 'finished';
         clearTimeout(timer);
         URL.revokeObjectURL(source);
         worker?.terminate();
         worker = null;
-        tell(message);
+        tell({ type: 'done', status, durationMs });
+    };
+
+    /** Pass on what was printed, as far as the limit. False when there was room for none of it. */
+    const print = (text) => {
+        if (printed >= limit) return false;
+        const piece = text.slice(0, limit - printed);
+        printed += piece.length;
+        tell({ type: 'output', text: piece });
+        if (printed >= limit) tell({ type: 'truncated' });
+        return true;
     };
 
     function prepare({ language, maxOutput, runtime }) {
+        limit = maxOutput;
         source = URL.createObjectURL(new Blob([`(${workerMain.toString()})()`], { type: 'text/javascript' }));
         worker = new Worker(source);
 
+        // Known to this page and to the Worker's own code, and to no program: see `workerMain`.
+        const key = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(36)).join('-');
+
+        // Passed on as what each is allowed to be, and never as it came.
         worker.onmessage = ({ data }) => {
-            if (data.type === 'done') finish(data);
-            else tell(data);
+            if (data?.key !== key) return;
+            if (data.type === 'done') {
+                finish(data.status === 'ok' ? 'ok' : 'error');
+            } else if (data.type === 'output' && typeof data.text === 'string') {
+                // The Worker stops at the same limit. More is a program that has got at its count.
+                if (!print(data.text)) finish('error');
+            } else if (data.type === 'prepared') {
+                tell({ type: 'prepared' });
+            }
         };
 
         worker.onerror = (failure) => {
             failure.preventDefault();
-            tell({ type: 'output', text: `${failure.message}\n` });
-            finish({ type: 'done', status: 'error', durationMs: 0 });
+            print(`${failure.message}\n`);
+            finish('error');
         };
 
-        worker.postMessage({ type: 'prepare', language, maxOutput, runtime });
+        worker.postMessage({ type: 'prepare', language, maxOutput, runtime, key });
     }
 
     function run({ code, timeoutMs }) {
-        timer = setTimeout(() => finish({ type: 'done', status: 'timeout', durationMs: timeoutMs }), timeoutMs);
+        timer = setTimeout(() => finish('timeout', timeoutMs), timeoutMs);
+        handedOver = performance.now();
         worker.postMessage({ type: 'run', code });
     }
 

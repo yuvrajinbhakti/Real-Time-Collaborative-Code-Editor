@@ -116,7 +116,11 @@ else.
   allows it no network connection at all, a Worker that is killed after five
   seconds, and 64K of output. A JavaScript program has finished when its
   timers have, not when its last line has run, and a promise that fails with
-  nobody waiting for it is an error. Python is [Pyodide](https://pyodide.org), served
+  nobody waiting for it is an error. How long a run took, how much it printed
+  and when it is stopped are decided by the frame around the Worker, not in
+  it: a program shares the Worker with the code that reports on it, and could
+  otherwise say it had finished, or print without limit. What it prints and
+  whether it ends are still its own to say. Python is [Pyodide](https://pyodide.org), served
   from this server rather than a CDN; the page downloads it once and hands it
   to the sandbox, because a frame with no origin gets no browser cache.
 - **Keyboard.** Tab indents in the editor; Escape and then Tab (or Shift-Tab)
@@ -327,6 +331,12 @@ switching to Python still waits.
 **The run sandbox is checked in Chrome only.** It leans on standard pieces — a
 sandboxed frame, a Content-Security-Policy, a Worker — but Firefox and Safari
 have not been tested.
+
+**A room's id is the way into it.** So it is kept out of what is logged (a
+room appears there as eight characters of a hash), out of the `Referer` sent
+to other sites, and out of any cache between the server and the page. Errors
+made out of a request are answered without being printed, because they quote
+the request.
 
 **The free tier sleeps.** First request after idle can take 30+ seconds.
 

@@ -33,7 +33,16 @@
  * to somebody who left the building is noise.
  */
 
+const { createHash } = require('node:crypto');
+
 const KEY = (roomId) => `ot:doc:${roomId}`;
+
+/**
+ * What a log calls a room. The room's id is the way into it, so the id
+ * itself is not written down: this tells two rooms apart in a log and opens
+ * neither.
+ */
+const tag = (roomId) => createHash('sha256').update(String(roomId)).digest('hex').slice(0, 8);
 
 /**
  * How long a saved room survives without being touched.
@@ -83,7 +92,8 @@ async function load(roomId) {
     if (!Number.isInteger(parsed?.revision) || parsed.revision < 0) return null;
     return { document: parsed.document, revision: parsed.revision };
   } catch (error) {
-    console.warn('[ot-store] a saved room could not be understood:', error.message);
+    // Not the parser's message: it quotes what it could not read, which is somebody's code.
+    console.warn(`[ot-store] a saved room could not be understood (${error.name})`);
     return null;
   }
 }
@@ -97,7 +107,7 @@ async function save(roomId, { document, revision }) {
     const value = JSON.stringify({ document, revision, at: new Date().toISOString() });
     return await redis.setWithExpiration(KEY(roomId), value, TTL_SECONDS);
   } catch (error) {
-    console.warn(`[ot-store] save failed for ${roomId}:`, error.message);
+    console.warn(`[ot-store] save failed for room ${tag(roomId)}:`, error.message);
     return false;
   }
 }
@@ -141,7 +151,7 @@ async function participants(roomId) {
       .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen)))
       .slice(0, 20);
   } catch (error) {
-    console.warn(`[ot-store] participants failed for ${roomId}:`, error.message);
+    console.warn(`[ot-store] participants failed for room ${tag(roomId)}:`, error.message);
     return [];
   }
 }
@@ -153,6 +163,7 @@ module.exports = {
   recordParticipant,
   participants,
   KEY,
+  tag,
   TTL_SECONDS,
   get enabled() {
     return enabled;

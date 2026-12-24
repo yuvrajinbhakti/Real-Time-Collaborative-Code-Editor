@@ -128,6 +128,46 @@ test('the reviews that anybody could read are not served any more', async () => 
   await stop(server);
 });
 
+test('notes are read by the notes route, however the address is spelled', async () => {
+  const server = await startServer();
+  const roomId = await createInterview(server.base);
+  // Not JSON, and from nobody: the answer is about who is asking, not about the body.
+  const put = (address) =>
+    fetch(server.base + address, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"notes": ' });
+  const expected = await put(`/api/interviews/${roomId}/notes`);
+  assert.equal(expected.status, 403);
+
+  for (const address of [`/API/interviews/${roomId}/notes`, `/api/Interviews/${roomId}/Notes`, `/api/interviews/${roomId}/notes/`]) {
+    const response = await put(address);
+    assert.equal(response.status, 403, `${address} was read by the wrong reader`);
+    assert.deepEqual(await response.json(), await expected.clone().json());
+  }
+  await stop(server);
+});
+
+test('a request that cannot be read is refused, and not copied into the log', async () => {
+  // Not NODE_ENV=test: that alone stops Express printing an error it was not handed a handler for.
+  const home = mkdtempSync(path.join(scratch, 'quiet-'));
+  const server = await startServer({ NODE_ENV: 'development' }, home);
+
+  const unread = await fetch(`${server.base}/api/ai-review/create`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{"roomId": "a-room", "code": "candidate_secret_code',
+  });
+  assert.equal(unread.status, 400);
+  assert.deepEqual(await unread.json(), { success: false, message: 'That request could not be read.' });
+
+  // An address that cannot be decoded is the other error made out of what was sent.
+  const undecodable = await fetch(`${server.base}/api/interviews/%E0%A4%A`);
+  assert.equal(undecodable.status, 400);
+
+  await stop(server);
+  assert.ok(!server.printed().includes('candidate_secret_code'), server.printed());
+  assert.ok(!server.printed().includes('%E0%A4%A'), server.printed());
+  assert.ok(!/\n\s+at /.test(server.printed()), `a stack was printed:\n${server.printed()}`);
+});
+
 test('a .env file is read before anything that is set up from it', async () => {
   // Started in a directory of its own, so the file read is this one and not a developer's.
   const home = mkdtempSync(path.join(scratch, 'env-'));
@@ -173,6 +213,20 @@ test('what was typed a moment before a restart is there after it', needsRedis, a
   assert.ok(second.document.startsWith('// typed just now\n'), second.document);
   second.socket.close();
   await stop(after);
+
+  // The room's id is the way into it, and is not in what was logged.
+  assert.match(after.printed(), /room [0-9a-f]{8} restored at revision 1/);
+  for (const printed of [before.printed(), after.printed()]) {
+    assert.ok(!printed.includes(roomId), 'a room id was logged');
+  }
+
+  // And the store holds the room and who was in it, with nothing kept under anybody's name.
+  const Redis = require('ioredis');
+  const store = new Redis(REDIS_URL);
+  const keys = await store.keys('*');
+  store.disconnect();
+  assert.ok(keys.includes(`ot:doc:${roomId}`), keys.join(' '));
+  assert.deepEqual(keys.filter((key) => key.startsWith('user:')), []);
 });
 
 test('a store that is down when the server starts is used once it is up', needsRedis, async () => {

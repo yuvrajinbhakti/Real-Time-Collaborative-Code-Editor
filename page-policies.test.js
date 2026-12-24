@@ -25,8 +25,6 @@ test('hashed files may be kept for good, the page is asked for each time, and a 
   const app = express();
   pagePolicies.attach(app);
   pagePolicies.serveBuild(app, build);
-  // What both servers end with: any other address is the page.
-  app.use((req, res) => res.sendFile(path.join(build, 'index.html')));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, resolve));
   t.after(() => {
@@ -49,4 +47,95 @@ test('hashed files may be kept for good, the page is asked for each time, and a 
   const missing = await get('/static/js/main.lastweek.js');
   assert.equal(missing.status, 404);
   assert.equal(await missing.text(), '', 'the page was sent in place of a script');
+});
+
+/** A request with its address sent exactly as written: `fetch` would tidy it first. */
+const raw = (port, address, headers = {}) =>
+  new Promise((resolve, reject) => {
+    http
+      .get({ port, path: address, headers }, (response) => {
+        let body = '';
+        response.on('data', (chunk) => (body += chunk));
+        response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body }));
+      })
+      .on('error', reject);
+  });
+
+test('the page a program runs in is walled in however it is asked for', async (t) => {
+  const FRAME = '<!doctype html><title>where programs run</title>';
+  const build = mkdtempSync(path.join(os.tmpdir(), 'build-'));
+  mkdirSync(path.join(build, 'static'), { recursive: true });
+  writeFileSync(path.join(build, 'index.html'), '<!doctype html><title>the page</title>');
+  writeFileSync(path.join(build, 'run-frame.html'), FRAME);
+
+  const app = express();
+  pagePolicies.attach(app);
+  pagePolicies.serveBuild(app, build);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, resolve));
+  t.after(() => {
+    server.close();
+    rmSync(build, { recursive: true, force: true });
+  });
+  const { port } = server.address();
+
+  const plain = await raw(port, '/run-frame.html');
+  assert.equal(plain.body, FRAME);
+  assert.match(plain.headers['content-security-policy'], /sandbox allow-scripts/);
+  assert.match(plain.headers['content-security-policy'], /connect-src 'none'/);
+
+  // Other spellings of the same file. Which of them reach it depends on the
+  // file system; any that does must bring the same wall with it.
+  for (const address of ['//run-frame.html', '/RUN-FRAME.HTML', '/Run-Frame.html', '/./run-frame.html', '/static/../run-frame.html', '/run-frame.html?x=1', '/%72un-frame.html']) {
+    const response = await raw(port, address);
+    const policy = response.headers['content-security-policy'];
+    if (response.body === FRAME) assert.match(policy, /sandbox allow-scripts/, `${address} is the frame, without its wall`);
+    else assert.match(policy, /frame-ancestors 'none'/, `${address} is not the frame, and has no policy`);
+  }
+});
+
+test('every answer says what it is, and nothing about what made it', async (t) => {
+  const build = mkdtempSync(path.join(os.tmpdir(), 'build-'));
+  mkdirSync(path.join(build, 'static'), { recursive: true });
+  writeFileSync(path.join(build, 'index.html'), '<!doctype html><title>the page</title>');
+
+  const app = express();
+  app.set('trust proxy', 1);
+  pagePolicies.attach(app);
+  app.get('/api/anything', (req, res) => res.json({ kept: 'by the server' }));
+  pagePolicies.serveBuild(app, build);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, resolve));
+  t.after(() => {
+    server.close();
+    rmSync(build, { recursive: true, force: true });
+  });
+  const { port } = server.address();
+
+  for (const address of ['/', '/api/anything', '/static/missing.js', '/interview/some-room']) {
+    const { headers } = await raw(port, address);
+    assert.equal(headers['x-content-type-options'], 'nosniff', address);
+    assert.equal(headers['referrer-policy'], 'no-referrer', address);
+    assert.equal(headers['x-powered-by'], undefined, address);
+    assert.equal(headers['strict-transport-security'], undefined, `${address} over plain http`);
+  }
+
+  // What the API says is the server's to keep, not a browser's or a proxy's.
+  assert.equal((await raw(port, '/api/anything')).headers['cache-control'], 'no-store');
+  assert.equal((await raw(port, '/API/anything')).headers['cache-control'], 'no-store');
+  assert.notEqual((await raw(port, '/')).headers['cache-control'], 'no-store');
+
+  // Reached over https, as the proxy in front reports it: from then on, only over https.
+  const secure = await raw(port, '/', { 'x-forwarded-proto': 'https' });
+  assert.match(secure.headers['strict-transport-security'], /^max-age=\d{8,}$/);
+
+  // With no proxy trusted, that header is only something a caller typed.
+  const alone = express();
+  pagePolicies.attach(alone);
+  alone.use((req, res) => res.end('ok'));
+  const direct = http.createServer(alone);
+  await new Promise((resolve) => direct.listen(0, resolve));
+  t.after(() => direct.close());
+  const claimed = await raw(direct.address().port, '/', { 'x-forwarded-proto': 'https' });
+  assert.equal(claimed.headers['strict-transport-security'], undefined);
 });

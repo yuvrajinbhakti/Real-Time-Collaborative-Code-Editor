@@ -333,6 +333,11 @@ try {
     r = await run(host, 90000);
     check('Python syntax error is reported', r.status.includes('error') && r.output.includes('File "<exec>", line 1') && r.output.includes('SyntaxError'), JSON.stringify(r.output));
 
+    await host.evaluate(`__type('import js\\nprint(hasattr(js, "postMessage"))\\n')`);
+    await settled();
+    r = await run(host, 90000);
+    check('a Python program has no way to speak for the page that runs it', r.output.trim() === 'False' && r.status.includes('Finished'), `${r.status} | ${JSON.stringify(r.output)}`);
+
     await host.evaluate(`__type('while True:\\n    pass\\n')`);
     await settled();
     r = await run(host, 90000);
@@ -397,6 +402,38 @@ try {
     check('so is an error thrown later', r.status.includes('error') && r.output.includes('in a timer'), `${r.status} | ${JSON.stringify(r.output)}`);
     r = await js(`setTimeout("console.log('from text')", 10);\n`);
     check('a timer given text to run, which nothing here will run, is told so', r.status.includes('error') && r.output.includes('A timer needs a function') && !r.output.includes('from text'), `${r.status} | ${JSON.stringify(r.output)}`);
+    // --- a program reports nothing for itself: what it printed and how it ended are said for it
+    r = await js(
+        [
+            `const ways = [() => self.postMessage, () => globalThis.postMessage, () => Object.getPrototypeOf(self).postMessage, () => DedicatedWorkerGlobalScope.prototype.postMessage, () => self.constructor.prototype.postMessage];`,
+            `for (const way of ways) {`,
+            `  try { way().call(self, { type: 'output', text: 'forged' }); way().call(self, { type: 'done', status: 'ok', durationMs: 1 }); } catch {}`,
+            `}`,
+            // Nor by having the page's own instruction to run carried out again, on nothing.
+            // With its own timers in place of the real ones, so that nothing waits for a turn this loop never gives.
+            `self.setTimeout = (callback) => (callback(), 0);`,
+            `const again = { data: { type: 'run', code: '' } };`,
+            `try { self.onmessage(again); } catch {}`,
+            `try { self.dispatchEvent(new MessageEvent('message', again)); } catch {}`,
+            `for (let turn = 0; turn < 50; turn++) await null;`,
+            `console.log('still running');`,
+            `while (true) {}`,
+        ].join('\n') + '\n',
+        20000
+    );
+    check('a program cannot say it finished, or print past the limit, by speaking for the page', r.status.includes('Stopped after 5 seconds') && r.output.includes('still running') && !r.output.includes('forged'), `${r.status} | ${JSON.stringify(r.output)}`);
+    r = await js(`performance.now = () => 1e12;\nconsole.log(1);\n`);
+    check('nor say how long it took', /Finished · \d{1,4} ms/.test(r.status), r.status);
+    // The program's text closes the function it is wrapped in, and works outside it.
+    r = await js(`};\nconst until = Date.now() + 600;\nwhile (Date.now() < until);\nself.__program = async () => {\n`);
+    const took = Number(/· (\d+) ms/.exec(r.status)?.[1]);
+    check('nor do its work where the clock is not running', took >= 500 && took < 5000, r.status);
+    r = await js(`const real = String.prototype.slice;\nString.prototype.slice = () => ({ length: -Infinity });\nconsole.log('x');\nString.prototype.slice = real;\nfor (;;) console.log('x'.repeat(1000));\n`, 20000);
+    check('nor print without limit by getting at the count', r.output.includes('output cut off') && r.output.length < 70000, `${r.status} | ${r.output.length} chars`);
+    r = await js(`reportError(new Error('A'.repeat(5000000)));\n`, 20000);
+    check('nor by failing at great length', r.status.includes('error') && r.output.includes('AAAA') && r.output.length < 70000, `${r.status} | ${r.output.length} chars`);
+    check('and the page is still answering', (await host.evaluate('1 + 1')) === 2);
+
     r = await js(`setInterval(() => {}, 100);\nconsole.log('ticking');\n`);
     check('an interval nobody clears is stopped by the time limit', r.status.includes('Stopped after 5 seconds') && r.output.includes('ticking'), `${r.status} | ${JSON.stringify(r.output)}`);
 
@@ -684,11 +721,11 @@ try {
     const summary = await host.evaluate(`document.querySelector('.iv-replaySummary').textContent`);
     const listed = await host.evaluate(`[...document.querySelectorAll('.iv-replayItem')].map((b) => b.textContent)`);
     check('the summary counts the paste and the time away', /\b1 paste\b/.test(summary) && /\b1 time away\b/.test(summary), summary);
-    // Ten times this script put text into the host's editor in one go (nine programs and a room's
-    // worth of one letter), and those are listed.
+    // Thirteen times this script put fifty characters or more into the host's editor in one go
+    // (twelve programs and a room's worth of one letter), and those are listed. Shorter programs are not.
     // The seven starters the page swapped in for a language or a question are not.
     const blocks = listed.filter((line) => line.includes('arrived at once'));
-    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b10 blocks of text at once\b/.test(summary) && blocks.length === 10 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
+    check('text put in all at once is listed, and a starter swapped in by the page is not', /\b13 blocks of text at once\b/.test(summary) && blocks.length === 13 && blocks.every((line) => line.includes('from Priya')), summary + ' | ' + blocks.join(' | '));
     check('the paste is listed with who and how much', listed.some((line) => line.includes('Arjun pasted 120 characters')), listed.filter((line) => line.includes('paste')).join(' | '));
     check('the time away is listed with how long', listed.some((line) => /Arjun was away from the page for [12] s/.test(line)), listed.filter((line) => line.includes('away')).join(' | '));
     check('so is who came and went, what was run and what was asked', ['Priya joined', 'Arjun joined', 'Priya left the room', 'ran the code', 'set the question', 'switched to Python'].every((part) => listed.some((line) => line.includes(part))), listed.join(' | ').slice(0, 600));

@@ -19,7 +19,6 @@ const io = new Server(server, {
 });
 
 pagePolicies.attach(app);
-pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
 // Status API
 app.get('/api/status', (req, res) => {
@@ -32,9 +31,7 @@ app.get('/api/status', (req, res) => {
 
 interviewRoutes.attach(app);
 
-app.use((req, res, next) => {
-  res.sendFile(path.join(__dirname, 'build', 'index.html'));
-});
+pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
 // The protocol itself lives in collab-socket.js, shared with the other
 // server. It was duplicated in both for a long time and the copies drifted;

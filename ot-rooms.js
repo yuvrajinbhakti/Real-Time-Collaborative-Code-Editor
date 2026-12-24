@@ -168,7 +168,7 @@ async function ensure(roomId, starter = STARTER) {
     if (raced) return raced;
     rooms.set(roomId, it);
     if (saved) {
-      console.log(`[ot] room ${roomId} restored at revision ${saved.revision}`);
+      console.log(`[ot] room ${store.tag(roomId)} restored at revision ${saved.revision}`);
     }
     return it;
   })();

@@ -104,7 +104,6 @@ app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 0);
 pagePolicies.attach(app);
 const jsonBody = express.json({ limit: '1mb' });
 app.use((req, res, next) => (interviewRoutes.readsOwnBody(req) ? next() : jsonBody(req, res, next)));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 const server = http.createServer(app);
 /** Set once this process has been told to stop; see `stop`, at the end. */
@@ -219,11 +218,6 @@ reviewRoutes.attach(app, aiCodeReviewService);
 interviewRoutes.attach(app);
 
 pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
-
-// Catch all handler for React Router
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'build', 'index.html'));
-});
 
 // The protocol itself lives in collab-socket.js, shared with the other
 // server. It was duplicated in both for a long time and the copies drifted;

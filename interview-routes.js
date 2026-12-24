@@ -15,10 +15,11 @@ const notes = require('./notes');
 const recording = require('./recording');
 
 /*
- * Neither server sets `trust proxy`, so behind the host's proxy every visitor
- * has the proxy's address and these are ceilings on the whole site rather than
- * on one caller. They are set with that in mind: high enough that real use
- * does not reach them, low enough that a loop cannot fill the interview map.
+ * Per caller where the server knows who is calling (`trust proxy`, set in
+ * server.js from TRUST_PROXY), and otherwise ceilings on the whole site: with
+ * a proxy in front and nothing trusted, every visitor has the proxy's address.
+ * They are set with that second case in mind: high enough that real use does
+ * not reach them, low enough that a loop cannot fill the interview map.
  */
 const creating = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -47,7 +48,10 @@ const NOT_NOTES = 'Those are not notes this can keep.';
 const NOTES_ARE_PRIVATE = 'Only the interviewer has notes.';
 
 const NOTES_ROUTE = '/api/interviews/:roomId/notes';
-const NOTES_PATH = /^\/api\/interviews\/[^/]+\/notes\/?$/;
+// As Express matches NOTES_ROUTE: in any case, with or without a slash at the
+// end. It was case-sensitive, and `/API/interviews/…/notes` reached the same
+// route with its body already read by the reader this is here to keep out.
+const NOTES_PATH = /^\/api\/interviews\/[^/]+\/notes\/?$/i;
 
 /**
  * Whether this is a request whose body this module reads for itself.
