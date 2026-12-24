@@ -118,10 +118,13 @@ test('the reviews that anybody could read are not served any more', async () => 
   ]) {
     assert.equal((await fetch(server.base + path, options)).status, 404, path);
   }
-  // What is left of these is the page, as for any address that is not the API's.
+  // What is left of these is the page, as for any address that is not the
+  // API's; or, where the page has not been built, which is how CI runs
+  // this, nothing at all. Either way it is not a review.
   for (const path of [`/api/ai-review/analysis-123`, `/api/ai-review/room/${roomId}`]) {
     const response = await fetch(server.base + path);
-    assert.ok(!(response.headers.get('content-type') ?? '').includes('json'), path);
+    const isThePage = !(response.headers.get('content-type') ?? '').includes('json');
+    assert.ok(isThePage || response.status === 404, path);
   }
   const { data } = await (await fetch(`${server.base}/api/ai-review/status`)).json();
   assert.deepEqual(Object.keys(data).sort(), ['enabled', 'model', 'provider']);
