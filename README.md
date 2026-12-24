@@ -250,6 +250,7 @@ MAIL_FROM=Interviews <hello@...>      #   from an address on a domain verified w
 DATA_KEY=...                          #   openssl rand -base64 32; seals what an account keeps
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
 GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
+GEMINI_THINKING_LEVEL=low             # optional; how hard it thinks first (minimal, low, medium, high; off for a model before Gemini 3)
 OPENAI_API_KEY=...                    # optional alternative to Gemini
 TRUST_PROXY=1                         # optional; proxies in front of the server (default 1 in production, 0 otherwise)
 ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may connect. Its own pages always may.

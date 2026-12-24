@@ -18,6 +18,7 @@ const KEY = 'test-key-not-real';
 
 function loadService(env = {}) {
   delete process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_THINKING_LEVEL;
   delete process.env.OPENAI_API_KEY;
   process.env.GEMINI_API_KEY = KEY;
   Object.assign(process.env, env);
@@ -67,6 +68,33 @@ test('leaves out the sampling settings current models have deprecated', async ()
     assert.ok(!(retired in config), `${retired} is still being sent`);
   }
   assert.equal(config.responseMimeType, 'application/json');
+});
+
+test('asks the model to think only a little, unless told otherwise, and can leave the setting out', async () => {
+  const sent = async (env) => {
+    const calls = stubFetch(answer([{ text: '{}' }]));
+    await loadService(env).callGeminiAPI('review this');
+    return calls[0].body.generationConfig;
+  };
+  assert.deepEqual((await sent()).thinkingConfig, { thinkingLevel: 'LOW' });
+  assert.deepEqual((await sent({ GEMINI_THINKING_LEVEL: ' High ' })).thinkingConfig, { thinkingLevel: 'HIGH' });
+  // What is not a level is not passed on to be refused by the provider.
+  assert.deepEqual((await sent({ GEMINI_THINKING_LEVEL: 'lots' })).thinkingConfig, { thinkingLevel: 'LOW' });
+  // A model from before the setting existed refuses a request that has it.
+  assert.ok(!('thinkingConfig' in (await sent({ GEMINI_THINKING_LEVEL: 'off' }))));
+});
+
+test('asks for a review short enough to arrive: a limited number of issues', () => {
+  const prompt = loadService().buildAnalysisPrompt('let a = 1;', 'javascript', {});
+  assert.match(prompt, /List at most \d+ issues/);
+});
+
+test('a provider that never answers is given up on, and the error is the kind the page is told is slow', async () => {
+  global.fetch = async (url, init) => {
+    assert.ok(init.signal, 'the request can be given up on');
+    throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  };
+  await assert.rejects(loadService().callGeminiAPI('review this'), { name: 'TimeoutError' });
 });
 
 test('returns the answer and skips the model thinking out loud', async () => {

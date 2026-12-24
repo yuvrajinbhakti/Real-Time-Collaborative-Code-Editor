@@ -7,6 +7,32 @@
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const OPENAI_MODEL = 'gpt-4o-mini';
 
+/*
+ * How hard the model thinks before it answers. Left alone, the default model
+ * thinks at "medium", and all of that is time the interviewer waits. On the
+ * live site reviews were running past the forty-five seconds they are given;
+ * why was not established, and this is the part of the wait that can be
+ * taken out without knowing. A review is reading code and listing what is
+ * wrong with it, which does not need more than "low".
+ *
+ * GEMINI_THINKING_LEVEL changes it (minimal, low, medium, high, xhigh; which
+ * of those a model takes is the model's to say). `off` leaves the setting out
+ * of the request, for a model from before Gemini 3: those refuse a request
+ * that has it.
+ */
+const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const DEFAULT_THINKING_LEVEL = 'low';
+
+/** The setting as the API spells it, or null to leave it out. */
+function thinkingLevelFrom(stated) {
+  const level = (stated ?? DEFAULT_THINKING_LEVEL).trim().toLowerCase();
+  if (level === 'off') return null;
+  return (THINKING_LEVELS.includes(level) ? level : DEFAULT_THINKING_LEVEL).toUpperCase();
+}
+
+/** How many problems a review lists at most. The reply is as long as the list, and is waited for. */
+const MAX_ISSUES = 12;
+
 /**
  * How long a provider is given to answer one review. An answer that never
  * comes would otherwise hold the interviewer's request, and a connection
@@ -46,6 +72,7 @@ class AICodeReviewService {
     this.openaiApiKey = process.env.OPENAI_API_KEY;
     this.geminiApiKey = process.env.GEMINI_API_KEY;
     this.geminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+    this.geminiThinkingLevel = thinkingLevelFrom(process.env.GEMINI_THINKING_LEVEL);
     this.aiProvider = process.env.AI_PROVIDER || 'gemini'; // Default to free Gemini
     
     this.isEnabled = !!(this.openaiApiKey || this.geminiApiKey);
@@ -174,6 +201,7 @@ Please provide your analysis in the following JSON format:
   }
 }
 
+List at most ${MAX_ISSUES} issues, the most serious first, each in a sentence or two.
 Focus on providing actionable feedback that helps improve code quality.
 `;
 
@@ -220,6 +248,7 @@ Focus on providing actionable feedback that helps improve code quality.
   // Call Google Gemini API (FREE)
   async callGeminiAPI(prompt) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.geminiModel)}:generateContent`;
+    const asked = Date.now();
     const response = await fetch(url, {
       method: 'POST',
       signal: AbortSignal.timeout(REVIEW_TIMEOUT_MS),
@@ -241,8 +270,14 @@ Focus on providing actionable feedback that helps improve code quality.
           // Thinking is counted as output, so the limit has to leave room for
           // it as well as for the JSON. The old 2048 predates thinking models.
           maxOutputTokens: 8192,
+          ...(this.geminiThinkingLevel ? { thinkingConfig: { thinkingLevel: this.geminiThinkingLevel } } : {}),
         }
       })
+    }).catch((error) => {
+      // Said here because the route only says "too long": how long was waited,
+      // and for which model, is what the next person to look will want.
+      console.error(`Gemini (${this.geminiModel}) gave no answer in ${Date.now() - asked} ms: ${error.name}`);
+      throw error;
     });
 
     if (!response.ok) {
@@ -251,6 +286,14 @@ Focus on providing actionable feedback that helps improve code quality.
 
     const data = await response.json();
     const parts = data.candidates?.[0]?.content?.parts;
+    // Numbers only, and they are the whole story of a slow review: how long,
+    // how much of it was thinking, and whether it ran out of room.
+    const used = data.usageMetadata ?? {};
+    console.log(
+      `Gemini (${this.geminiModel}) answered in ${Date.now() - asked} ms: ` +
+        `${used.thoughtsTokenCount ?? 0} tokens of thinking, ${used.candidatesTokenCount ?? 0} of answer, ` +
+        `finished ${data.candidates?.[0]?.finishReason ?? 'without saying why'}`
+    );
 
     if (!Array.isArray(parts)) {
       // Nothing to read: stopped by its safety filter, or out of room to answer in.
