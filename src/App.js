@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route, Navigate, Link, useParams } from 'react-r
 import { Toaster } from 'react-hot-toast';
 import Home from './pages/Home';
 import InterviewPage from './pages/InterviewPage';
+import SignIn from './pages/SignIn';
+import Interviews from './pages/Interviews';
 import ErrorBoundary from './components/ErrorBoundary';
 
 /** Links to the old address still land somewhere that explains itself. */
@@ -43,6 +45,8 @@ function App() {
                 <Routes>
                     <Route path="/" element={<Home />} />
                     <Route path="/interview/:roomId" element={<InterviewPage />} />
+                    <Route path="/sign-in" element={<SignIn />} />
+                    <Route path="/interviews" element={<Interviews />} />
                     <Route path="/editor/:roomId" element={<OldRoomAddress />} />
                     <Route path="*" element={<NoSuchPage />} />
                 </Routes>

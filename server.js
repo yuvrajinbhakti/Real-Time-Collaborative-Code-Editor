@@ -9,6 +9,10 @@ const path = require('path');
 const { Server } = require('socket.io');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
+const accountRoutes = require('./account-routes');
+const keptInterviews = require('./kept-interviews');
+const keptRecordings = require('./kept-recordings');
+const accounts = require('./accounts');
 const reviewRoutes = require('./review-routes');
 const hostCookie = require('./host-cookie');
 const interviews = require('./interviews');
@@ -103,7 +107,9 @@ app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 0);
 // Middleware setup
 pagePolicies.attach(app);
 const jsonBody = express.json({ limit: '1mb' });
-app.use((req, res, next) => (interviewRoutes.readsOwnBody(req) ? next() : jsonBody(req, res, next)));
+app.use((req, res, next) =>
+  interviewRoutes.readsOwnBody(req) || accountRoutes.readsOwnBody(req) ? next() : jsonBody(req, res, next)
+);
 
 const server = http.createServer(app);
 /** Set once this process has been told to stop; see `stop`, at the end. */
@@ -216,6 +222,7 @@ app.get('/api/status', (req, res) => {
 
 reviewRoutes.attach(app, aiCodeReviewService);
 interviewRoutes.attach(app);
+accountRoutes.attach(app);
 
 pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
@@ -241,6 +248,19 @@ connectStore()
     interviews.use(redisStore);
     return otRooms.init(redisStore);
   })
+  // Accounts are optional too, but asked for and not to be had is a reason
+  // not to start: see `accounts.start`.
+  .then(() =>
+    accounts.start(process.env, { forgotten: interviewRoutes.forgetHere }).catch((error) => {
+      throw new Error(`accounts could not be started: ${error.message}`);
+    })
+  )
+  // With accounts, an interview can be somebody's, and is then kept in the database.
+  .then((withAccounts) => {
+    if (!withAccounts) return;
+    interviews.keepOn(keptInterviews);
+    keptRecordings.start();
+  })
   .then(() => {
   server.listen(PORT, '0.0.0.0', () => {
       console.log(`🚀 Server running on port ${PORT}`);
@@ -250,7 +270,7 @@ connectStore()
   });
   })
   .catch((error) => {
-    console.error('Failed to load ot-core; refusing to start:', error);
+    console.error('Refusing to start:', error);
     process.exit(1);
   });
 
@@ -288,6 +308,13 @@ async function stop(why, code = 0) {
     console.log(`💾 ${saved} open room(s) saved`);
   } catch (error) {
     console.error('Saving the open rooms did not go cleanly:', error.message);
+  }
+  try {
+    const kept = await keptRecordings.saveAll();
+    if (kept) console.log(`💾 ${kept} recording(s) saved`);
+    await accounts.stop();
+  } catch (error) {
+    console.error('Closing the database did not go cleanly:', error.message);
   } finally {
     process.exit(code);
   }

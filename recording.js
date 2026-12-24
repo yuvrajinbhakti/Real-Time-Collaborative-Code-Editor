@@ -28,14 +28,15 @@
  *
  * ## Where it is kept, and for how long
  *
- * In this process's memory and nowhere else. It is a record of how one person
- * behaved, readable by one other, and nothing here writes it to a store, to a
- * log or to disk. So a restart loses it, and that is the price for now: kept
- * anywhere else it would have to be sealed the way the notes are, and that
- * belongs with saving interviews at all.
+ * In this process's memory. It is a record of how one person behaved,
+ * readable by one other, and nothing here writes it to a store, to a log or
+ * to disk. So for an interview nobody keeps, a restart loses it. For one kept
+ * on an account it is also written to the database, sealed the way the notes
+ * are: `kept-recordings.js` does that, with `take` and `restore` below.
  *
- * It is dropped once nobody could read it: only the host can, and host status
- * lapses for good after an hour without use. It is also bounded, for each
+ * It is dropped once nobody could read it: only the host can, and for an
+ * interview nobody keeps, host status lapses for good after an hour without
+ * use. It is also bounded, for each
  * interview and for the process, because how much is recorded is otherwise up
  * to whoever is typing. Every way it can come up short is said to whoever
  * reads it: that the code stopped fitting, that reports were left out, that
@@ -94,6 +95,7 @@ const SWEEP_EVERY_MS = 5 * 60 * 1000;
  * @property {boolean} restarted  an earlier recording of this interview was dropped to make room
  * @property {number} touchedAt
  * @property {number} readAt
+ * @property {boolean} unsaved    something has been recorded since it was last handed to `take`
  */
 
 /** @type {Map<string, Entry>} */
@@ -102,6 +104,11 @@ const held = new Map();
 const dropped = new Set();
 let total = 0;
 let sweeping = null;
+/**
+ * Whether a recording is in use in a way this module cannot see: being
+ * written somewhere, or of a room somebody is in. `kept-recordings.js` says.
+ */
+let inUse = () => false;
 
 const digestOf = (text) => crypto.createHash('sha256').update(text).digest('base64');
 
@@ -134,7 +141,11 @@ function makeRoom(keeping) {
       }
     }
     if (oldest === null) return;
+    // One that has been put away whole, and that nobody is adding to, is not
+    // lost by being dropped here: see `take`.
+    const lost = held.get(oldest).unsaved || inUse(oldest);
     drop(oldest);
+    if (!lost) continue;
     // Remembered, so its host is told what happened and not that nothing was recorded.
     dropped.add(oldest);
     if (dropped.size > MAX_DROPPED) dropped.delete(dropped.values().next().value);
@@ -145,6 +156,14 @@ function charge(entry, cost, now) {
   entry.touchedAt = now;
   total += cost;
   makeRoom(entry);
+}
+
+/** Recordings are being held, so the ones nobody could read any more are looked for now and then. */
+function keepSweeping() {
+  if (sweeping) return;
+  sweeping = setInterval(sweep, SWEEP_EVERY_MS);
+  // Not a reason to keep the process alive.
+  sweeping.unref?.();
 }
 
 /** Record a change to the text, unless the recording has no room left for one. */
@@ -158,6 +177,7 @@ function addEdit(entry, event, textLength, now) {
   }
   entry.events.push(event);
   entry.cost += cost;
+  entry.unsaved = true;
   charge(entry, cost, now);
 }
 
@@ -196,14 +216,11 @@ function resume(roomId, { document, revision }, now = Date.now()) {
       restarted: dropped.delete(roomId),
       touchedAt: now,
       readAt: 0,
+      unsaved: true,
     };
     held.set(roomId, started);
     charge(started, document.length, now);
-    if (!sweeping) {
-      sweeping = setInterval(sweep, SWEEP_EVERY_MS);
-      // Not a reason to keep the process alive.
-      sweeping.unref?.();
-    }
+    keepSweeping();
     return;
   }
 
@@ -290,6 +307,7 @@ function note(roomId, event, now = Date.now()) {
   entry.counts.set(event.kind, already + 1);
   entry.signals++;
   entry.events.push({ at: now, ...event });
+  entry.unsaved = true;
   charge(entry, EVENT_COST, now);
   return true;
 }
@@ -306,6 +324,73 @@ function rest(roomId, state) {
   const entry = held.get(roomId);
   if (!entry || !state) return;
   entry.rested = { revision: state.revision, digest: digestOf(state.document) };
+  entry.unsaved = true;
+}
+
+/*
+ * Putting a recording away and bringing it back, for an interview that is
+ * kept on an account: see `kept-recordings.js`, which is what decides whose
+ * are and where they go. What is handed over is everything `resume` and the
+ * limits need to carry on as if the recording had never left, and not only
+ * what `read` shows.
+ */
+
+/** Whether something has been recorded for this interview that `take` has not been given. */
+const unsaved = (roomId) => held.get(roomId)?.unsaved === true;
+
+/**
+ * Everything about a recording, as it stands, or null if there is none. It
+ * counts as saved from here: whoever took it and could not keep it says so
+ * with `untake`.
+ */
+function take(roomId) {
+  const entry = held.get(roomId);
+  if (!entry) return null;
+  entry.unsaved = false;
+  return {
+    startedAt: entry.startedAt,
+    base: entry.base,
+    events: entry.events.slice(),
+    revision: entry.revision,
+    rested: entry.rested,
+    starters: [...entry.starters],
+    cost: entry.cost,
+    counts: [...entry.counts],
+    signals: entry.signals,
+    full: entry.full,
+    capped: entry.capped,
+    restarted: entry.restarted,
+  };
+}
+
+function untake(roomId) {
+  const entry = held.get(roomId);
+  if (entry) entry.unsaved = true;
+}
+
+/**
+ * Hold again a recording that `take` handed over. Does nothing if one is
+ * held already: that one is newer.
+ *
+ * @returns {boolean} whether it was put back
+ */
+function restore(roomId, taken, now = Date.now()) {
+  if (held.has(roomId) || !taken) return false;
+  const entry = {
+    ...taken,
+    starters: new Set(taken.starters),
+    counts: new Map(taken.counts),
+    // Dropped with something in it that had not been taken: what comes back
+    // is short of that, and says so.
+    restarted: dropped.delete(roomId) || taken.restarted,
+    touchedAt: now,
+    readAt: 0,
+    unsaved: false,
+  };
+  held.set(roomId, entry);
+  charge(entry, entry.cost + entry.signals * EVENT_COST, now);
+  keepSweeping();
+  return true;
 }
 
 /**
@@ -338,6 +423,25 @@ function read(roomId, now = Date.now()) {
 
 module.exports = {
   resume,
+  forget: drop,
+  has: (roomId) => held.has(roomId),
+  /** Say how to tell that a recording is in use: see `inUse`. */
+  inUseWhen: (predicate) => {
+    inUse = predicate ?? (() => false);
+  },
+  /** Count a recording as used now, so that it is the last to be let go of. */
+  touch: (roomId, now = Date.now()) => {
+    const entry = held.get(roomId);
+    if (entry) entry.touchedAt = now;
+  },
+  /** How long since this interview's recording was added to, read or brought back. Forever, if none is held. */
+  idleFor: (roomId, now = Date.now()) => (held.has(roomId) ? now - held.get(roomId).touchedAt : Infinity),
+  /** Every interview a recording is held for. */
+  rooms: () => [...held.keys()],
+  unsaved,
+  take,
+  untake,
+  restore,
   expect,
   edit,
   note,

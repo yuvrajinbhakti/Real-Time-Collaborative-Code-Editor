@@ -528,6 +528,9 @@ const AS_PUT = new Map(BANK.map(({ topic, ...put }) => [put.id, put]));
 /** Every question in the bank, whole. For the interviewer only. */
 const list = () => BANK;
 
+/** A NUL, or half of a surrogate pair: what a string can hold and text cannot. */
+const NOT_TEXT = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 /**
  * What is worth keeping of a choice of question, or null if it is not one.
  *
@@ -537,14 +540,18 @@ const list = () => BANK;
  * it. The interviewer's own has its spacing tidied and is otherwise kept, within
  * the limits: too long is refused rather than cut, because half a question is a
  * different question.
+ *
+ * Tidied also of what is not text. The database refuses a record with any of
+ * it in, so a question that had some would be put to the room and then fail
+ * to be kept every time it was written.
  */
 function choice(input) {
   if (input === null || typeof input !== 'object') return null;
   if (typeof input.id === 'string') return AS_PUT.has(input.id) ? { id: input.id } : null;
 
   if (typeof input.title !== 'string' || typeof input.prompt !== 'string') return null;
-  const title = input.title.replace(/\s+/g, ' ').trim();
-  const prompt = input.prompt.replace(/\r\n?/g, '\n').trim();
+  const title = input.title.replace(NOT_TEXT, '').replace(/\s+/g, ' ').trim();
+  const prompt = input.prompt.replace(NOT_TEXT, '').replace(/\r\n?/g, '\n').trim();
   if (title.length === 0 || title.length > MAX_QUESTION_TITLE) return null;
   if (prompt.length === 0 || prompt.length > MAX_QUESTION_PROMPT) return null;
   return { title, prompt };

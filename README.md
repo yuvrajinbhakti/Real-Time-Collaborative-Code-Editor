@@ -107,6 +107,13 @@ else.
   held in an `HttpOnly` cookie the page's own script cannot read, the server
   keeps only a hash of it, and it lapses after an hour of not being used. There
   is one link, not a secret second one to send to the wrong person.
+- **Accounts, if the deployment has a database.** Signing in is optional and
+  is by a link sent to an email address; there is no password. Whoever is
+  signed in when they create an interview is its interviewer from any browser,
+  and the interview is kept: it is on their list a month later, with its code,
+  their notes and the recording. One begun without signing in can be kept
+  afterwards by its interviewer. See [Accounts](#accounts) for what is stored
+  and for how long.
 - **Language.** JavaScript, Python, Java, C++ or Go, chosen by anybody and
   changed for everybody. The starter code follows the language until somebody
   types; after that the text is left alone.
@@ -157,13 +164,15 @@ else.
 
 ```bash
 npm run test:server    # roles, language, questions, notes, recording, reviews, limits and run relay, against a real socket server;
-                       # and the server stopped and restarted beside a real Redis, where `redis-server` is installed
+                       # the server stopped and restarted beside a real Redis, where `redis-server` is installed;
+                       # and accounts and kept interviews against a real Postgres, where one is installed or TEST_DATABASE_URL names one
 npm run test:browser   # people in one interview in a headless Chromium, through a dropped network and a restart (after `npm run build`)
+npm run test:accounts  # signing in, keeping an interview across a restart, and deleting it, in a headless Chromium (after `npm run build`)
 ```
 
 `npm test` is the first of those. A push to `master` runs it and the build
-(`.github/workflows/ci.yml`); the browser test is run by hand, since it needs a
-Chromium. `node test-ai-review.js` asks the real provider for a review, with a
+(`.github/workflows/ci.yml`); the browser tests are run by hand, since they
+need a Chromium. `node test-ai-review.js` asks the real provider for a review, with a
 real key: it is the check that the key and the model are still good.
 
 ## AI code review
@@ -234,6 +243,11 @@ requests for the text a second; past that it is told to slow down.
 ```bash
 # .env
 REDIS_URL=redis://localhost:6379      # optional; enables document persistence
+DATABASE_URL=postgres://...           # optional; enables accounts, and then the four below are required
+PUBLIC_URL=https://interviews.example #   where the site is, for the link in the email (Render's own URL is used if unset)
+RESEND_API_KEY=...                    #   how the link is sent
+MAIL_FROM=Interviews <hello@...>      #   from an address on a domain verified with Resend
+DATA_KEY=...                          #   openssl rand -base64 32; seals what an account keeps
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
 GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
 OPENAI_API_KEY=...                    # optional alternative to Gemini
@@ -247,6 +261,50 @@ With Docker (the image builds the page and runs `server.js` on port 10000):
 ```bash
 docker build -t interview-room . && docker run -p 10000:10000 interview-room
 ```
+
+## Accounts
+
+Off unless `DATABASE_URL` names a Postgres. With it set the server refuses to
+start until it also has somewhere to send mail from, an address for itself and
+a key (`.env.example` lists them), because a sign-in form that takes an
+address and sends nothing is worse than no form.
+
+**Signing in** is a link sent by email. It is 32 random bytes, works once and
+for fifteen minutes, and only its hash is stored. The link carries it after a
+`#`, so it is never in an address a server is asked for; the page it opens
+shows which address the link is for and signs nobody in until a button is
+pressed. An address is sent at most three links in fifteen minutes and ten in
+a day, counted per mailbox (`a+1@` and `a.b@` are `ab@`), and whoever asks is
+answered the same way whether or not a link went. Addresses are limited to
+plain ASCII.
+
+**A session** is a random token in a `__Host-` cookie the page cannot read,
+stored as a hash. It ends after an hour without use or a day in all, and
+signing out deletes it on the server. An open interview page counts as use.
+
+**What is kept, and how.** For an interview with an owner: its language and
+question in the clear, and its notes, code and recording encrypted with
+AES-256-GCM under `DATA_KEY` before they reach the database, each bound to the
+interview it belongs to. The database, its backups and its operator see
+ciphertext; this process, and anybody who can read its environment, can read
+all of it. Email addresses are stored as typed and rely on the database's own
+encryption at rest. A kept interview is looked for in the database before
+Redis, and once its code has been written there Redis is not asked about it
+again. The one thing still read from Redis is the code of an interview that
+was kept after it was started, until the first time that is copied across.
+
+**For how long.** A kept interview is deleted 365 days after it was last
+changed, and an account 730 days after it was last signed in to, by the server
+itself, hourly. An owner can delete an interview, or the account with
+everything on it, from *Your interviews*, and whoever is in a deleted
+interview at the time is put out of it. Deleting removes the rows; it does
+not scrub the database's own backups or write-ahead log, which age out on the
+provider's schedule. An account keeps at most 500 interviews.
+
+**Changing the key.** Put the new one in `DATA_KEY` and the old one in
+`DATA_KEY_OLD`. Everything opens with whichever fits and is sealed with the
+new one the next time it is saved; an old key can be dropped only once nothing
+is left under it, and losing a key loses what it sealed.
 
 **One process.** Each server process is the authority for the rooms it has
 open, and nothing shares them between processes. Running two behind a load
@@ -282,29 +340,33 @@ correctness. They are here as history, not as a claim about the current build.
 **Java, C++ and Go do not run.** They highlight. Running them needs a compiler,
 which means a sandbox on a server, which does not exist yet.
 
-**No accounts.** An interview belongs to the browser that created it. Clear the
-cookies, switch machines, or leave it idle for an hour, and that browser is a
-guest like any other. Scheduling an interview for next week needs sign-in, which
-is not built.
+**Without signing in, an interview belongs to a browser.** Clear the cookies,
+switch machines, or leave it idle for an hour, and that browser is a guest
+like any other. Signing in is what makes it somebody's; see
+[Accounts](#accounts). There is one way to sign in, an emailed link, and no
+teams: an interview has one owner, and nobody else can be given its notes.
+There is no billing.
 
 **Ten questions, and yours are not saved.** The bank is a file in the
 repository, so adding a question is a commit. One you write during an interview
-lasts as long as that interview; keeping your own set needs accounts. Java, C++
-and Go get the question but not a starter written for it.
+lasts as long as that interview; there is no set of your own to pick from yet.
+Java, C++ and Go get the question but not a starter written for it.
 
-**Notes go when the interview does.** The record is kept a week with Redis and
+**Notes go when the interview does, unless it is kept.** For an interview
+nobody signed in for, the record is kept a week with Redis and
 until the next restart without it, but the notes on it can be read only by the
 browser that created the interview, and only while it is still the
 interviewer: an open interview page keeps that alive, and an hour after the
 last one closes it is gone for good. Copy the summary out before you close
-the tab. What you type in the notes box is shown as you type
+the tab, or sign in and keep the interview. What you type in the notes box is shown as you type
 it; the panel starts closed and hides with one click, which is the protection
 there is against a shared screen.
 
-**A recording is in memory, and a paste report is a browser's word.** The
-recording is not written to Redis, to disk or to a log: it is a record of how
-one person behaved, and stored anywhere it would have to be encrypted the way
-the notes are. So a restart loses it, which on a host that sleeps when idle
+**A recording is in memory unless the interview is kept, and a paste report
+is a browser's word.** The recording of a kept interview is written to the
+database, encrypted, whenever somebody leaves and once a minute in between,
+so a process that dies mid-interview loses at most that minute. For any other
+interview it is not written to Redis, to disk or to a log. So a restart loses it, which on a host that sleeps when idle
 means soon after everybody has gone; an interviewer's open page is what keeps
 it. It is dropped an hour after the interviewer was last seen, since nobody
 else could read it, and it stops, and says so, at about three megabytes for

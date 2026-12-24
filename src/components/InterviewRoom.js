@@ -10,6 +10,7 @@ import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
 import Client from './Client';
 import Editor from './Editor';
+import KeepInterview from './KeepInterview';
 import ErrorBoundary from './ErrorBoundary';
 import NotesPanel, { NOTES_PANEL_ID } from './NotesPanel';
 import OutputPanel from './OutputPanel';
@@ -377,6 +378,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     <span className="iv-recordedMark">Recorded</span>
                     <span className="iv-recordedDetail">{recordedNotice}</span>
                 </p>
+                {isHost && <KeepInterview roomId={roomId} kept={interview.kept} />}
                 {/* Only rendered when the server persists rooms, and only for
                     people who are not already in the list above. */}
                 {absent.length > 0 && (

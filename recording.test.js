@@ -256,3 +256,87 @@ test('past what the server will hold, the recording used longest ago goes, and i
   recording.sweep(now + hour + 5000);
   assert.deepEqual(recording.read(made[1], now + hour + 5000), { recording: null, dropped: false });
 });
+
+test('a recording put away and brought back carries on as the one it was', async () => {
+  const { roomId, now } = await interview();
+  assert.equal(recording.take(roomId), null, 'none to put away');
+  assert.equal(recording.idleFor(roomId, now), Infinity);
+
+  recording.resume(roomId, { document: 'ab', revision: 0 }, now);
+  recording.edit(roomId, { revision: 1, op: insertOp(2, 'c') }, { by: 'sam', who: 1 }, now + 10);
+  assert.equal(recording.unsaved(roomId), true);
+
+  const taken = recording.take(roomId);
+  assert.equal(recording.unsaved(roomId), false, 'it counts as saved from the moment it is handed over');
+  recording.untake(roomId);
+  assert.equal(recording.unsaved(roomId), true, 'unless whoever took it says it could not be kept');
+  recording.take(roomId);
+  recording.note(roomId, { kind: 'paste', by: 'sam', who: 1, chars: 4 }, now + 20);
+  assert.equal(recording.unsaved(roomId), true, 'and anything recorded since is owed again');
+  assert.equal(taken.events.length, 1, 'what was handed over does not go on changing');
+
+  // Through JSON, as it goes to the database and comes back.
+  const stored = JSON.parse(JSON.stringify(recording.take(roomId)));
+  assert.equal(recording.restore(roomId, stored, now + 30), false, 'the one held is the newer');
+  recording.forget(roomId);
+  assert.equal(recording.has(roomId), false);
+  assert.equal(recording.restore(roomId, null, now + 30), false, 'nothing was kept, so nothing is held');
+  assert.equal(recording.restore(roomId, stored, now + 5000), true);
+  assert.equal(recording.unsaved(roomId), false);
+  assert.equal(recording.idleFor(roomId, now + 6000), 1000, 'bringing it back counts as using it');
+
+  // The room opens where it was left, and the next edit follows on.
+  recording.resume(roomId, { document: 'abc', revision: 1 }, now + 6000);
+  recording.edit(roomId, { revision: 2, op: insertOp(3, 'd') }, { by: 'sam', who: 2 }, now + 6010);
+  const back = read(roomId, now + 9000);
+  assert.deepEqual(kinds(back), ['insert', 'paste', 'insert']);
+  assert.equal(finalText(back), 'abcd');
+  assert.equal(back.startedAt, now);
+  assert.equal(back.restarted, false);
+  recording.forget(roomId);
+});
+
+test('a recording dropped for room says so when it comes back short, and not when it had been put away whole', async () => {
+  const hour = interviews.HOST_IDLE_MS;
+  recording.sweep(Date.now() + 2 * hour);
+  const half = 'x'.repeat(1500 * 1000);
+  const count = Math.floor(recording.MAX_TOTAL_COST / (2 * (half.length + 96))) + 3;
+
+  const made = [];
+  const taken = [];
+  // The third is put away whole as well, but somebody is in its room: whatever they do next is not recorded.
+  recording.inUseWhen((roomId) => roomId === made[2]);
+  try {
+    for (let i = 0; i < count; i++) {
+      const { roomId, now } = await interview();
+      made.push(roomId);
+      recording.resume(roomId, { document: '', revision: 0 }, now + i * 10);
+      recording.edit(roomId, { revision: 1, op: insertOp(0, half) }, { by: 'sam' }, now + i * 10 + 1);
+      // The first is put away whole before the rest crowd it out. The second is put away and then added to.
+      if (i < 2) taken.push(recording.take(roomId));
+      recording.edit(roomId, { revision: 2, op: insertOp(0, half) }, { by: 'sam' }, now + i * 10 + 2);
+      if (i !== 1) taken[i] = recording.take(roomId);
+    }
+  } finally {
+    recording.inUseWhen(null);
+  }
+  const now = Date.now() + count * 10 + 5000;
+  for (const roomId of made.slice(0, 3)) assert.equal(recording.has(roomId), false);
+
+  // Nothing of the first was lost by dropping it, so nobody is told anything was.
+  assert.deepEqual(recording.read(made[0], now), { recording: null, dropped: false });
+  assert.deepEqual(recording.read(made[1], now), { recording: null, dropped: true });
+  assert.deepEqual(recording.read(made[2], now), { recording: null, dropped: true });
+  recording.forget(made[3]);
+  recording.forget(made[4]);
+  assert.equal(recording.restore(made[0], taken[0], now), true);
+  assert.equal(recording.restore(made[1], taken[1], now), true);
+  const whole = read(made[0], now + 1);
+  assert.equal(whole.restarted, false);
+  assert.equal(whole.events.length, 2);
+  const short = read(made[1], now + 1);
+  assert.equal(short.restarted, true, 'what came back is short of what was recorded');
+  assert.equal(short.events.length, 1);
+
+  recording.sweep(now + hour + 5000);
+});

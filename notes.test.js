@@ -119,3 +119,17 @@ test('the summary says what was decided, in words somebody else can read', () =>
   );
   assert.ok(summary(notes.EMPTY).includes('Verdict: not given'));
 });
+
+test('nothing at all can be sealed, and opens as nothing at all', () => {
+  // Not notes, which are never empty, but the code of a room somebody has
+  // emptied, which is sealed the same way. It used to seal and then not be
+  // recognised as sealed, so the room could not be opened again.
+  const seal = require('./seal');
+  const key = crypto.randomBytes(32);
+  const sealed = seal.seal('', key, ROOM, 'interview-code');
+
+  assert.equal(seal.isSealed(sealed), true);
+  assert.deepEqual(seal.open(sealed, key, ROOM, 'interview-code'), Buffer.alloc(0));
+  assert.equal(seal.open(sealed, key, OTHER_ROOM, 'interview-code'), null);
+  assert.equal(seal.open(sealed, key, ROOM, 'interview-notes'), null);
+});

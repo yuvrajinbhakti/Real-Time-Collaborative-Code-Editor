@@ -115,6 +115,8 @@ const CATCH_UP_WINDOW_MS = 10000;
  * that long. `init` takes another figure, for a test that wants a room gone.
  */
 let lingerMs = 10 * 60 * 1000;
+/** How many more times that long an empty room is held when it could not be written: see `leave`. */
+const LINGER_RETRIES = 3;
 
 /** @type {Map<string, { server: Server, sockets: Set<string>, cursors: Map<string, object> }>} */
 const rooms = new Map();
@@ -408,16 +410,26 @@ function leave(roomId, socketId) {
   if (it.saveTimer) clearTimeout(it.saveTimer);
   it.saveTimer = null;
 
-  const drop = () => {
+  const drop = (triesLeft) => {
     // Somebody may have come back, and gone again, since this was set.
-    if (it.sockets.size === 0 && rooms.get(roomId) === it) rooms.delete(roomId);
+    if (it.sockets.size !== 0 || rooms.get(roomId) !== it) return;
+    // Still owed a write: the one made as the last person left did not
+    // land. This is the only copy of what it failed to write, so it is tried
+    // again and held a while longer, a few times, before it is let go.
+    if (it.dirty && triesLeft > 0 && lingerMs > 0 && store.keeps(roomId)) {
+      flushSave(roomId, it);
+      it.lingerTimer = setTimeout(() => drop(triesLeft - 1), lingerMs);
+      it.lingerTimer.unref?.();
+      return;
+    }
+    rooms.delete(roomId);
   };
   clearTimeout(it.lingerTimer);
   if (lingerMs === 0) {
-    drop();
+    drop(0);
     return;
   }
-  it.lingerTimer = setTimeout(drop, lingerMs);
+  it.lingerTimer = setTimeout(() => drop(LINGER_RETRIES), lingerMs);
   // An empty room is no reason to keep the process alive.
   it.lingerTimer.unref?.();
 }
@@ -433,7 +445,7 @@ function leave(roomId, socketId) {
 const SAVE_DEBOUNCE_MS = 2000;
 
 function scheduleSave(roomId, it) {
-  if (!store.enabled || it.saveTimer) return;
+  if (!store.keeps(roomId) || it.saveTimer) return;
   it.saveTimer = setTimeout(() => {
     it.saveTimer = null;
     flushSave(roomId, it);
@@ -447,9 +459,14 @@ function scheduleSave(roomId, it) {
 /** Writes to the store that have not come back yet. */
 const writing = new Set();
 
-/** Write a room, if it has changed since it was last written. Nothing waits on this but `saveAll`. */
+/**
+ * Write a room, if it has changed since it was last written. Nothing waits
+ * on this but `saveAll` and `resave`.
+ *
+ * @returns {Promise<boolean>|null} whether it was written, or null if there was nothing to write
+ */
 function flushSave(roomId, it) {
-  if (!store.enabled || !it.dirty) return;
+  if (!store.keeps(roomId) || !it.dirty) return null;
   it.dirty = false;
   const { document, revision } = it.server.snapshot();
   const written = store
@@ -461,6 +478,7 @@ function flushSave(roomId, it) {
     })
     .finally(() => writing.delete(written));
   writing.add(written);
+  return written;
 }
 
 /**
@@ -477,6 +495,39 @@ async function saveAll() {
   // been disconnected began its write as they went.
   const kept = await Promise.all(writing);
   return kept.filter(Boolean).length;
+}
+
+/**
+ * Write an open room again, changed or not. For a room that has just been
+ * given somewhere new to be written, which is what keeping an interview on
+ * an account does.
+ *
+ * @returns {Promise<boolean>|null} whether it was written, or null if the
+ *   room is not open and so there is nothing here to write
+ */
+function resave(roomId) {
+  const it = rooms.get(roomId);
+  if (!it) return null;
+  it.dirty = true;
+  return flushSave(roomId, it) ?? Promise.resolve(false);
+}
+
+/** Whether anybody is in the room. */
+function occupied(roomId) {
+  return (rooms.get(roomId)?.sockets.size ?? 0) > 0;
+}
+
+/**
+ * Let go of a room now, without writing it, whoever is in it. For an
+ * interview that has been deleted: the people in it are being disconnected,
+ * and what they do in the meantime finds no room.
+ */
+function drop(roomId) {
+  const it = rooms.get(roomId);
+  if (!it) return;
+  clearTimeout(it.saveTimer);
+  clearTimeout(it.lingerTimer);
+  rooms.delete(roomId);
 }
 
 /** The current text, for the features that want a document rather than edits. */
@@ -497,11 +548,11 @@ function stats() {
     revision: it.server.revision,
     history: it.server.history.length,
     sockets: it.sockets.size,
-    persisted: store.enabled,
+    persisted: store.keeps(roomId),
     // For the metrics gauge. Byte length rather than code points, because the
     // question it answers is how much memory the room is holding.
     documentBytes: Buffer.byteLength(it.server.document, 'utf8'),
   }));
 }
 
-module.exports = { init, join, operation, catchUp, cursor, leave, saveAll, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };
+module.exports = { init, join, operation, catchUp, cursor, leave, saveAll, resave, occupied, drop, document, snapshot, stats, RETAIN, CATCH_UP_LIMIT };

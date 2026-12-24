@@ -20,6 +20,10 @@
  * With no `REDIS_HOST`/`REDIS_URL` this is inert and a room lasts as long as
  * the process does: turning it on is a deployment decision, not a code change.
  *
+ * The room of an interview somebody keeps on their account is the exception
+ * to all of that. It is written to the database, with or without Redis: see
+ * `keepIn`.
+ *
  * ## What is stored, and what is deliberately not
  *
  * The document and the revision it is at. Not the history — a restored room
@@ -55,6 +59,12 @@ const TTL_SECONDS = 7 * 24 * 60 * 60;
 
 let redis = null;
 let enabled = false;
+/**
+ * Where the code of an interview kept on an account is written, in place of
+ * Redis: `{ owns, gone, documentOf, saveDocument, nothingToCarry }`, or null
+ * where there are no accounts. See `interviews.keepOn`.
+ */
+let kept = null;
 
 /**
  * Wire this to a Redis service. Safe to skip entirely.
@@ -66,9 +76,41 @@ function use(service) {
   enabled = Boolean(service);
 }
 
+/** Wire this to where kept interviews are written. Safe to skip entirely. */
+function keepIn(service) {
+  kept = service ?? null;
+}
+
 /**
  * The saved state of a room, or null if there is none. Throws when the store
  * could not be asked.
+ *
+ * A room kept on an account is written to the database and not to Redis,
+ * from the moment it is kept, and once it has been written there Redis is
+ * not asked about it again. Until then Redis may hold what the room was
+ * before it was kept, and that is the room: it is read, and written to the
+ * database before it is returned, so that it is carried over the first time
+ * anything asks and not left where it lapses in a week. That it was looked
+ * for is noted even when there was none, so that Redis is asked once at
+ * most; and a room created on an account, which Redis has never heard of,
+ * is not asked about at all.
+ *
+ * @returns {Promise<{ document: string, revision: number } | null>}
+ */
+async function load(roomId) {
+  if (!kept?.owns(roomId)) return loadFromRedis(roomId);
+  const mine = await kept.documentOf(roomId);
+  if (mine) return mine.document === null ? null : mine;
+  const before = await loadFromRedis(roomId);
+  if (before && !(await kept.saveDocument(roomId, before))) throw new Error('the code of a kept interview could not be carried over');
+  // Not worth failing to open a room over: unnoted, it is looked for again.
+  if (!before) await kept.nothingToCarry(roomId).catch((error) => console.warn('[ot-store] a note was not made:', error.message));
+  return before;
+}
+
+/**
+ * What Redis holds of a room, or null if there is none. Throws when it could
+ * not be asked.
  *
  * Those two used to be one answer, on the reasoning that opening a blank room
  * during an outage beat refusing to open it. It does not: the blank room is
@@ -82,7 +124,7 @@ function use(service) {
  *
  * @returns {Promise<{ document: string, revision: number } | null>}
  */
-async function load(roomId) {
+async function loadFromRedis(roomId) {
   if (!enabled) return null;
   const raw = await redis.read(KEY(roomId));
   if (!raw) return null;
@@ -102,6 +144,16 @@ async function load(roomId) {
  * @returns {Promise<boolean>}  whether it was actually written
  */
 async function save(roomId, { document, revision }) {
+  // Deleted, perhaps with somebody still in it. It is written nowhere again.
+  if (kept?.gone(roomId)) return false;
+  if (kept?.owns(roomId)) {
+    try {
+      return await kept.saveDocument(roomId, { document, revision });
+    } catch (error) {
+      console.warn(`[ot-store] keeping failed for room ${tag(roomId)}:`, error.message);
+      return false;
+    }
+  }
   if (!enabled) return false;
   try {
     const value = JSON.stringify({ document, revision, at: new Date().toISOString() });
@@ -111,6 +163,19 @@ async function save(roomId, { document, revision }) {
     return false;
   }
 }
+
+/**
+ * Delete what Redis holds of a room: its text, and who has been in it. For an
+ * interview its owner has deleted. What is in the database is not this
+ * module's to delete. Throws when Redis could not be asked to.
+ */
+async function forget(roomId) {
+  if (!enabled) return;
+  await redis.forget?.([KEY(roomId), `room:${roomId}:users`]);
+}
+
+/** Whether this room is written anywhere that outlasts the process. */
+const keeps = (roomId) => enabled || Boolean(kept?.owns(roomId));
 
 /* ------------------------------------------------------- who has been here */
 
@@ -127,7 +192,7 @@ async function save(roomId, { document, revision }) {
  * line in a sidebar.
  */
 function recordParticipant(roomId, username) {
-  if (!enabled) return;
+  if (!enabled || kept?.gone(roomId)) return;
   Promise.resolve()
     .then(() => redis.addUserToRoom(roomId, username, { lastSeen: new Date().toISOString() }))
     .then(() => redis.client?.expire?.(`room:${roomId}:users`, TTL_SECONDS))
@@ -158,14 +223,14 @@ async function participants(roomId) {
 
 module.exports = {
   use,
+  keepIn,
   load,
   save,
+  forget,
   recordParticipant,
   participants,
+  keeps,
   KEY,
   tag,
   TTL_SECONDS,
-  get enabled() {
-    return enabled;
-  },
 };

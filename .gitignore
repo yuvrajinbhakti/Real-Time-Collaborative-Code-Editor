@@ -27,4 +27,6 @@ yarn-error.log*
 
 # What the server writes while it runs
 /logs
+# Sign-in links written by MAIL_OUTBOX; see .env.example
+/outbox
 *.log

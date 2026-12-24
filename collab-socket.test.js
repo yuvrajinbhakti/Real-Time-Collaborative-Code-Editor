@@ -100,7 +100,7 @@ test('asking about an interview says whether you are its host', async () => {
   const { roomId, cookie } = await createInterview();
 
   const asHost = await fetch(`${base}/api/interviews/${roomId}`, { headers: { cookie } });
-  assert.deepEqual(await asHost.json(), { roomId, language: 'javascript', role: 'host' });
+  assert.deepEqual(await asHost.json(), { roomId, language: 'javascript', role: 'host', kept: false });
   assert.ok(asHost.headers.get('set-cookie')?.includes('Expires='), 'the cookie was not renewed');
 
   const asGuest = await fetch(`${base}/api/interviews/${roomId}`);

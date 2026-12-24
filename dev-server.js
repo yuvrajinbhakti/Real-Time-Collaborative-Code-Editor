@@ -6,6 +6,11 @@ const { Server } = require('socket.io');
 const path = require('path');
 const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
+const accountRoutes = require('./account-routes');
+const keptInterviews = require('./kept-interviews');
+const keptRecordings = require('./kept-recordings');
+const accounts = require('./accounts');
+const interviews = require('./interviews');
 const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
 
@@ -30,6 +35,7 @@ app.get('/api/status', (req, res) => {
 });
 
 interviewRoutes.attach(app);
+accountRoutes.attach(app);
 
 pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
@@ -44,10 +50,16 @@ const PORT = process.env.PORT || 5000;
 // before it can order them is worse than one that is briefly unavailable.
 otRooms
   .init()
+  .then(() => accounts.start(process.env, { forgotten: interviewRoutes.forgetHere }))
+  .then((withAccounts) => {
+    if (!withAccounts) return;
+    interviews.keepOn(keptInterviews);
+    keptRecordings.start();
+  })
   .then(() =>
     server.listen(PORT, () => console.log(`Development server running on port ${PORT}`))
   )
   .catch((error) => {
-    console.error('Failed to load ot-core; refusing to start:', error);
+    console.error('Refusing to start:', error.message);
     process.exit(1);
   }); 

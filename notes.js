@@ -29,7 +29,7 @@
  * data, so a sealed record moved onto another interview does not open there.
  */
 
-const crypto = require('crypto');
+const seals = require('./seal');
 const { CRITERIA, RATINGS, VERDICTS } = require('./src/scorecard');
 const { MAX_NOTES } = require('./src/limits');
 
@@ -67,43 +67,30 @@ function clean(input) {
 
 const isEmpty = (notes) => notes.text === '' && notes.verdict === null && Object.keys(notes.ratings).length === 0;
 
-const VERSION = 'v1';
-const IV_BYTES = 12;
-// version . nonce . tag . ciphertext, the last three in base64url: 16
-// characters for the 12-byte nonce, 22 for GCM's 16-byte tag.
-const SEALED = /^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]+$/;
+const PURPOSE = 'interview-notes';
 // Room for the longest notes `clean` allows. JSON writes a control character
 // as six bytes, base64 makes every three bytes four, and the rest is the
 // ratings, the verdict and the parts in front.
 const MAX_SEALED = MAX_NOTES * 8 + 1024;
 
-const keyFor = (secret, roomId) =>
-  Buffer.from(crypto.hkdfSync('sha256', secret, roomId, `interview-notes-${VERSION}`, 32));
-
 /** Whether a string from the store has the shape `seal` gives one. */
-const isSealed = (value) => typeof value === 'string' && value.length <= MAX_SEALED && SEALED.test(value);
+const isSealed = (value) => seals.isSealed(value, MAX_SEALED);
 
-/** `notes`, as `clean` returned them, encrypted for this interview's host. */
-function seal(notes, secret, roomId) {
-  // A new random nonce every time: GCM is broken by one repeated under a key.
-  const iv = crypto.randomBytes(IV_BYTES);
-  const cipher = crypto.createCipheriv('aes-256-gcm', keyFor(secret, roomId), iv);
-  cipher.setAAD(Buffer.from(roomId));
-  const body = Buffer.concat([cipher.update(JSON.stringify(notes), 'utf8'), cipher.final()]);
-  const [nonce, tag, ciphertext] = [iv, cipher.getAuthTag(), body].map((part) => part.toString('base64url'));
-  return `${VERSION}.${nonce}.${tag}.${ciphertext}`;
-}
+/**
+ * `notes`, as `clean` returned them, encrypted for this interview.
+ *
+ * @param {string|Buffer} secret  the host's own, from their browser; or, for
+ *   an interview kept on an account, this server's key (see `vault.js`)
+ */
+const seal = (notes, secret, roomId) => seals.seal(JSON.stringify(notes), secret, roomId, PURPOSE);
 
 /** The notes in a sealed record, or null if this secret and room do not open it. */
 function open(sealed, secret, roomId) {
   if (!isSealed(sealed)) return null;
+  const plain = seals.open(sealed, secret, roomId, PURPOSE);
+  if (!plain) return null;
   try {
-    const [, iv, tag, body] = sealed.split('.').map((part) => Buffer.from(part, 'base64url'));
-    const decipher = crypto.createDecipheriv('aes-256-gcm', keyFor(secret, roomId), iv);
-    decipher.setAAD(Buffer.from(roomId));
-    decipher.setAuthTag(tag);
-    const plain = Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
-    return clean(JSON.parse(plain));
+    return clean(JSON.parse(plain.toString('utf8')));
   } catch {
     return null;
   }

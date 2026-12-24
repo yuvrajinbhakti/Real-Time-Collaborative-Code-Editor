@@ -27,6 +27,8 @@ const otRooms = require('./ot-rooms');
 const interviews = require('./interviews');
 const recording = require('./recording');
 const hostCookie = require('./host-cookie');
+const session = require('./session');
+const keptRecordings = require('./kept-recordings');
 const metrics = require('./services/metrics');
 const { starterFor, startersFor } = require('./src/languages');
 const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES } = require('./src/limits');
@@ -131,7 +133,20 @@ function cleanRun(result) {
  * inert until `init()` has been called, so the dev server — which never calls
  * it — pays nothing and behaves exactly as it did before.
  */
+/** Every Socket.IO server this has been attached to. One, outside the tests. */
+const servers = new Set();
+
+/**
+ * Put everybody out of a room, for an interview that has been deleted. Each
+ * browser connects again, asks to join, and is told there is no such
+ * interview, which is how its page comes to say so.
+ */
+function evict(roomId) {
+    for (const io of servers) io.in(roomId).disconnectSockets(true);
+}
+
 function attach(io) {
+    servers.add(io);
     // Per-instance rather than module-level: the map is this server's view of
     // who is connected, and a second `io` would need its own.
     const userSocketMap = {};
@@ -172,17 +187,23 @@ function attach(io) {
     });
 
     /**
-     * Whether this socket's browser created the interview.
+     * Whether this socket is the interview's host: signed in to the account
+     * that keeps it, or, for one nobody keeps, the browser that created it.
      *
-     * Decided from the cookie the browser sent when the socket connected, and
+     * Decided from the cookies the browser sent when the socket connected, and
      * never from anything in a message: a role a client can state is a role a
-     * client can claim. The cookie is SameSite=Strict, so another site cannot
-     * cause it to be sent; the Origin check is the same rule enforced here as
-     * well, for the browser that does not apply it.
+     * client can claim. Both cookies are SameSite=Strict, so another site
+     * cannot cause them to be sent; the Origin check is the same rule enforced
+     * here as well, for the browser that does not apply it.
+     *
+     * Asked again each time it matters, and of the database for an account:
+     * signing out, or an hour away, ends it on a socket that is still open.
      */
     async function isHost(socket, roomId) {
         const { headers } = socket.handshake;
         if (!hostCookie.fromThisSite(headers)) return false;
+        const ownerId = await interviews.ownerOf(roomId);
+        if (ownerId) return (await session.accountOfHandshake(headers))?.id === ownerId;
         return interviews.isHost(roomId, hostCookie.read(headers.cookie, roomId));
     }
 
@@ -242,16 +263,28 @@ function attach(io) {
             const [language, question] = await Promise.all([
                 interviews.languageOf(roomId),
                 interviews.questionOf(roomId),
+                // An interview that is kept has its recording brought back
+                // before the room opens, so that it is carried on and not
+                // begun again over the one that was kept.
+                keptRecordings.restore(roomId),
             ]);
             const starter = starterFor(language, question);
             // Awaited because a cold room is read back from the store first.
             // Only this path awaits; operations stay synchronous so nothing can
             // interleave in the ordering.
             const opened = await otRooms.join(roomId, socket.id, userSocketMap[socket.id], starter);
-            // Gone while the room was being read back. Its `disconnecting` ran
-            // before the room knew of it, so nothing else will let go of it.
-            if (!inRoom(socket, roomId)) {
+            // Gone while the room was being read back, or the interview was
+            // deleted. Its `disconnecting` ran before the room knew of it, so
+            // nothing else will let go of it.
+            if (!inRoom(socket, roomId) || interviews.isGone(roomId)) {
                 otRooms.leave(roomId, socket.id);
+                if (interviews.isGone(roomId)) {
+                    // The read that was under way put the room back. And this
+                    // socket may have been let in a moment too late to be
+                    // put out with the others.
+                    otRooms.drop(roomId);
+                    socket.disconnect(true);
+                }
                 return;
             }
             // Before anything else can run, so the recording starts from
@@ -295,6 +328,12 @@ function attach(io) {
             ]);
             // Awaits happened; the socket may have gone in the meantime.
             if (!socket.connected) return;
+            // So may the interview. Everybody in it was put out, and this
+            // socket was not in it yet to be.
+            if (interviews.isGone(roomId)) {
+                answer({ gone: true });
+                return;
+            }
 
             // All at once and with nothing awaited between, so there is no
             // moment when the socket is half in: named but not counted, or in
@@ -604,6 +643,9 @@ function attach(io) {
                     recording.note(roomId, { kind: 'left', ...from(socket) });
                 }
                 otRooms.leave(roomId, socket.id);
+                keptRecordings
+                    .save(roomId)
+                    .catch((error) => console.warn('[recording] a recording was not written:', error.message));
                 socket.in(roomId).emit(ACTIONS.DISCONNECTED, {
                     socketId: socket.id,
                     username: userSocketMap[socket.id],
@@ -617,4 +659,4 @@ function attach(io) {
     });
 }
 
-module.exports = { attach };
+module.exports = { attach, evict };

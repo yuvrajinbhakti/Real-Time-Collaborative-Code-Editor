@@ -25,6 +25,8 @@
 
 .iv-gate p {
     margin: 0;
+    max-width: 440px;
+    line-height: 1.45;
     opacity: 0.7;
 }
 
@@ -35,6 +37,80 @@
 
 .iv-link {
     color: #4aed88;
+}
+
+/* The interviews kept on an account. */
+.iv-list {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 48px 20px;
+    color: #fff;
+    line-height: 1.45;
+}
+
+.iv-listHead h2 {
+    margin: 0 0 4px;
+}
+
+.iv-listHead p {
+    margin: 0 0 10px;
+    opacity: 0.7;
+}
+
+.iv-listRows {
+    margin: 28px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.iv-listRow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.iv-listWhat {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.iv-listDetail {
+    font-size: 13px;
+    opacity: 0.65;
+}
+
+.iv-listFoot {
+    margin-top: 36px;
+    font-size: 13px;
+    opacity: 0.8;
+}
+
+/* In the room, for its host: whether the interview is kept. */
+.iv-kept {
+    margin: 14px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.iv-keptDetail {
+    display: block;
+    margin-top: 2px;
+    opacity: 0.7;
+}
+
+/* A button that is drawn as the link beside it. */
+.iv-linkButton {
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
 }
 
 .iv-room {
@@ -937,8 +1013,14 @@ textarea.iv-input {
     .iv-logo,
     .iv-sideHeading,
     .iv-recordedDetail,
+    .iv-keptDetail,
     .recentList {
         display: none;
+    }
+
+    .iv-kept {
+        flex: none;
+        margin: 0;
     }
 
     .iv-recordedStrip {

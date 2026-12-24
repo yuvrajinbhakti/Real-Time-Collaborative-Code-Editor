@@ -77,3 +77,12 @@ test('anything else is not a question', () => {
   assert.equal(questions.resolve(null), null);
   assert.equal(questions.resolve({ id: 'no-such-question' }), null);
 });
+
+test('what a string can hold and text cannot is left out of a question', () => {
+  // A NUL, a high half with no low half after it, and a low half with no high half before it.
+  const kept = questions.choice({ title: 'Pair\u0000 sum \ud83d', prompt: '\udc00Find 😀 them\u0000.' });
+
+  assert.deepEqual(kept, { title: 'Pair sum', prompt: 'Find 😀 them.' });
+  // What is left is what the limits are counted on, and nothing at all is no question.
+  assert.equal(questions.choice({ title: '\u0000', prompt: 'p' }), null);
+});

@@ -18,6 +18,10 @@ function fakeStore() {
       data.set(key, value);
       return true;
     },
+    async forget(keys) {
+      if (this.down) throw new Error('the store is not answering');
+      keys.forEach((key) => data.delete(key));
+    },
     getRoomUsers: async () => [],
     addUserToRoom: async () => true,
   };

@@ -145,6 +145,16 @@ const InterviewPage = () => {
                         into it, and when this page is left.
                     </p>
                 )}
+                {/* Kept on an account, its host is whoever is signed in to it, and on this browser nobody is. */}
+                {interview.role !== 'host' && interview.kept && (
+                    <p className="iv-gateNote">
+                        Your interview?{' '}
+                        <Link className="iv-link" to="/sign-in">
+                            Sign in
+                        </Link>{' '}
+                        to run it.
+                    </p>
+                )}
             </form>
         );
     }

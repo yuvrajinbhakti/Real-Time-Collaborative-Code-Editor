@@ -127,6 +127,17 @@ class RedisService {
     if (!this.client) throw new Error('Redis is not set up');
     return this.client.get(key);
   }
+
+  /**
+   * Delete what is at these keys. An error when Redis could not be asked to,
+   * for the reason `read` gives one: whoever is told it was done goes on to
+   * say that a copy is gone.
+   */
+  async forget(keys) {
+    if (keys.length === 0) return;
+    if (!this.client) throw new Error('Redis is not set up');
+    await this.client.del(...keys);
+  }
 }
 
 module.exports = new RedisService();

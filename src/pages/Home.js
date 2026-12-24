@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { MAX_NAME, rememberedName, rememberName } from '../session';
+import AccountBar from '../components/AccountBar';
 
 const Home = () => {
     const navigate = useNavigate();
@@ -32,6 +33,7 @@ const Home = () => {
 
     return (
         <div className="homePageWrapper">
+            <AccountBar />
             <form className="formWrapper" onSubmit={createInterview}>
                 <img className="homePageLogo" src="/code-sync.png" alt="Code sync" />
                 <h4 className="mainLabel">Start a coding interview</h4>

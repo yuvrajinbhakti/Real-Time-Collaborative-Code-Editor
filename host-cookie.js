@@ -25,16 +25,32 @@ function options() {
   };
 }
 
-/** The host secret for `roomId` in a Cookie header, or undefined. */
-function read(header, roomId) {
-  if (typeof header !== 'string' || typeof roomId !== 'string') return undefined;
-  const wanted = name(roomId);
+/**
+ * Have the browser drop the cookie, in place of anything this response was
+ * going to set it to: two Set-Cookie headers for one name leave it to the
+ * browser which wins.
+ */
+function clear(res, roomId) {
+  const mine = `${name(roomId)}=`;
+  const others = [].concat(res.getHeader('Set-Cookie') ?? []).filter((cookie) => !String(cookie).startsWith(mine));
+  if (others.length > 0) res.setHeader('Set-Cookie', others);
+  else res.removeHeader('Set-Cookie');
+  const { expires, ...where } = options();
+  res.clearCookie(name(roomId), where);
+}
+
+/** What the cookie called `wanted` holds in a Cookie header, or undefined. */
+function valueOf(header, wanted) {
+  if (typeof header !== 'string') return undefined;
   for (const pair of header.split(';')) {
     const at = pair.indexOf('=');
     if (at !== -1 && pair.slice(0, at).trim() === wanted) return pair.slice(at + 1).trim();
   }
   return undefined;
 }
+
+/** The host secret for `roomId` in a Cookie header, or undefined. */
+const read = (header, roomId) => (typeof roomId === 'string' ? valueOf(header, name(roomId)) : undefined);
 
 /**
  * Whether a request or handshake with these headers was made by this site's
@@ -54,4 +70,4 @@ function fromThisSite({ origin, host }) {
   }
 }
 
-module.exports = { name, options, read, fromThisSite };
+module.exports = { name, options, clear, read, valueOf, fromThisSite };
