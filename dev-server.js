@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -17,7 +19,7 @@ const io = new Server(server, {
 });
 
 pagePolicies.attach(app);
-app.use(express.static('build'));
+pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
 // Status API
 app.get('/api/status', (req, res) => {

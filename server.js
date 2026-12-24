@@ -1,3 +1,7 @@
+// Before anything else: the review service reads its key as it is loaded, and
+// for a long time that was before the .env file had been read.
+require('dotenv').config();
+
 const express = require('express');
 const app = express();
 const http = require('http');
@@ -147,10 +151,7 @@ app.get('/health', (req, res) => {
   });
 });
 
-/**
- * The endpoint prometheus.yml scrapes. It has been in that config, and in the
- * load test, since long before anything served it.
- */
+/** What a Prometheus scraper reads. See services/metrics.js. */
 app.get('/metrics', async (req, res) => {
   if (!metrics.enabled()) {
     // Said plainly rather than returning an empty 200, which a scraper cannot
@@ -217,8 +218,7 @@ app.get('/api/status', (req, res) => {
 reviewRoutes.attach(app, aiCodeReviewService);
 interviewRoutes.attach(app);
 
-// Serve static files from build directory
-app.use(express.static(path.join(__dirname, 'build')));
+pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 
 // Catch all handler for React Router
 app.get('*', (req, res) => {

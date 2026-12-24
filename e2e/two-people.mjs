@@ -50,7 +50,7 @@ let serverLog = '';
 
 /** Start the server and resolve once it answers. */
 async function startServer() {
-    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT, GEMINI_API_KEY: '', OPENAI_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT, GEMINI_API_KEY: '', OPENAI_API_KEY: '', REDIS_URL: '', REDIS_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => (serverLog += chunk));
     child.stderr.on('data', (chunk) => (serverLog += chunk));
     for (let i = 0; i < 100; i++) {
@@ -286,6 +286,8 @@ try {
     await host.until(`document.querySelector('.iv-people')?.textContent.includes('Priya')`, 'host in the list');
     check('host is badged Interviewer', (await host.evaluate(`document.querySelector('.iv-people').textContent`)).includes('Interviewer'));
     check('host cookie is not readable by script', (await host.evaluate('document.cookie')) === '');
+    const kept = JSON.parse(await host.evaluate(`Promise.all([document.querySelector('script[src*="/static/js/main."]').src, location.href].map((address) => fetch(address).then((r) => r.headers.get('cache-control') ?? ''))).then(JSON.stringify)`));
+    check('the script may be kept for good, and the page is asked for each time', kept[0].includes('immutable') && !kept[1].includes('immutable'), JSON.stringify(kept));
     check('host has AI review button', await host.evaluate(`Boolean(__button('AI review'))`));
 
     // --- run JavaScript before anyone else is there
@@ -588,6 +590,23 @@ try {
     check('an address nothing is at says so, under the product’s own name', (await stranger.until(`document.body.textContent.includes('nothing at this address')`, 'the not-found page', 4000).catch(() => false)) === true && (await stranger.evaluate('document.title')) === 'Coding interview room', await stranger.evaluate('document.title'));
     await stranger.goto(`${BASE}/editor/some-old-room`);
     check('old /editor link does not crash', await stranger.until(`document.body.textContent.length > 20 && location.pathname`, 'old link', 4000).catch(() => false), await stranger.evaluate('location.pathname'));
+
+    // --- a page left open across a deploy: the room it names is not served any more
+    const elsewhere = (await (await fetch(`${BASE}/api/interviews`, { method: 'POST' })).json()).roomId;
+    await send('Network.setBlockedURLs', { urls: ['*.chunk.js'] }, stranger.sessionId);
+    await stranger.goto(`${BASE}/interview/${elsewhere}`);
+    await stranger.until(`document.body.textContent.includes('Join the interview')`, 'the name prompt, without the room');
+    await stranger.evaluate(`window.__sameLoad = true; __fill('input[aria-label="Your name"]', 'Tab left open'); __button('Join').click()`);
+    const gaveUp = await stranger.until(`document.body.textContent.includes('Something on this page went wrong')`, 'the page to say the room cannot be had', 8000).catch(() => false);
+    check('a room that cannot be fetched is asked for with a fresh page, then said to be missing', gaveUp === true && !(await stranger.evaluate('Boolean(window.__sameLoad)')), await stranger.evaluate('document.body.textContent.slice(0, 80)'));
+    await stranger.evaluate('window.__sameLoad = true');
+    await sleep(1500);
+    check('and the page is fetched again once, not for ever', await stranger.evaluate(`window.__sameLoad === true && document.body.textContent.includes('Something on this page went wrong')`));
+    await send('Network.setBlockedURLs', { urls: [] }, stranger.sessionId);
+    // The page fetched itself again, so the helpers `goto` puts on a page are not on this one.
+    await stranger.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reload').click()`);
+    check('once the room is served again, reloading goes in', (await stranger.until(`document.querySelector('.CodeMirror') && document.querySelector('.iv-people')?.textContent.includes('Tab left open')`, 'the room after reloading', 8000).catch(() => false)) === true);
+    check('and the next time it goes missing the page will be fetched again', (await stranger.evaluate(`sessionStorage.getItem('interview-room-refetched')`)) === null);
 
     // --- the interviewer's notes
     const notesRequest = (who) => who.evaluate(`fetch(location.pathname.replace('/interview/', '/api/interviews/') + '/notes').then(async (r) => r.status + ' ' + Object.keys(await r.json()).join(','))`);

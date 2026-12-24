@@ -14,7 +14,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -48,8 +48,8 @@ const once = (emitter, event) => new Promise((resolve) => emitter.once(event, re
 const START_PATIENCE_MS = 20 * 1000;
 
 /** Start something, and resolve once it has printed `ready`. */
-async function start(command, args, env, ready) {
-  const child = spawn(command, args, { cwd: __dirname, env: { ...process.env, ...env } });
+async function start(command, args, env, ready, cwd = __dirname) {
+  const child = spawn(command, args, { cwd, env: { ...process.env, ...env } });
   running.push(child);
   let printed = '';
   const exited = once(child, 'exit');
@@ -70,10 +70,10 @@ async function start(command, args, env, ready) {
 const startRedis = (port) =>
   start('redis-server', ['--port', String(port), '--save', '', '--appendonly', 'no', '--dir', scratch], {}, 'Ready to accept connections');
 
-async function startServer(env = {}) {
+async function startServer(env = {}, cwd = __dirname) {
   const port = await freePort();
   const settings = { PORT: String(port), NODE_ENV: 'test', REDIS_URL: '', REDIS_HOST: '', ...env };
-  const server = await start(process.execPath, ['server.js'], settings, 'Server running on port');
+  const server = await start(process.execPath, [path.join(__dirname, 'server.js')], settings, 'Server running on port', cwd);
   return { ...server, base: `http://localhost:${port}` };
 }
 
@@ -125,6 +125,19 @@ test('the reviews that anybody could read are not served any more', async () => 
   }
   const { data } = await (await fetch(`${server.base}/api/ai-review/status`)).json();
   assert.deepEqual(Object.keys(data).sort(), ['enabled', 'model', 'provider']);
+  await stop(server);
+});
+
+test('a .env file is read before anything that is set up from it', async () => {
+  // Started in a directory of its own, so the file read is this one and not a developer's.
+  const home = mkdtempSync(path.join(scratch, 'env-'));
+  writeFileSync(path.join(home, '.env'), 'GEMINI_API_KEY=not-a-real-key\nGEMINI_MODEL=named-in-the-file\n');
+  // Left out, not blanked: a variable that is set, even to nothing, is not replaced from the file.
+  const unset = { GEMINI_API_KEY: undefined, GEMINI_MODEL: undefined, OPENAI_API_KEY: undefined, AI_PROVIDER: undefined };
+  const server = await startServer(unset, home);
+
+  const status = await (await fetch(`${server.base}/api/ai-review/status`)).json();
+  assert.deepEqual(status.data, { enabled: true, provider: 'gemini', model: 'named-in-the-file' });
   await stop(server);
 });
 

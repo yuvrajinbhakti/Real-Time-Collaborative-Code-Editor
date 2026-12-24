@@ -157,6 +157,11 @@ npm run test:server    # roles, language, questions, notes, recording, reviews, 
 npm run test:browser   # people in one interview in a headless Chromium, through a dropped network and a restart (after `npm run build`)
 ```
 
+`npm test` is the first of those. A push to `master` runs it and the build
+(`.github/workflows/ci.yml`); the browser test is run by hand, since it needs a
+Chromium. `node test-ai-review.js` asks the real provider for a review, with a
+real key: it is the check that the key and the model are still good.
+
 ## AI code review
 
 The interviewer can request an automated review of the current buffer, backed
@@ -233,16 +238,21 @@ ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may co
 PORT=5000
 ```
 
-With Docker:
+With Docker (the image builds the page and runs `server.js` on port 10000):
 
 ```bash
-docker compose up
+docker build -t interview-room . && docker run -p 10000:10000 interview-room
 ```
+
+**One process.** Each server process is the authority for the rooms it has
+open, and nothing shares them between processes. Running two behind a load
+balancer would give one room two authorities. Redis here is where rooms are
+kept, not how processes talk.
 
 ## Stack
 
 React 18 · CodeMirror 5 · Socket.IO 4 · Node · Redis · **ot-core** for the merge
-logic · prom-client · Docker · Nginx
+logic · prom-client
 
 ## What this does not do
 

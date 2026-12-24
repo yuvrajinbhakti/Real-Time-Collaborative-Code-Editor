@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      # The servers, the merge engine and the protocol between them. The tests
+      # that restart a real Redis are skipped here: there is no redis-server.
+      - run: npm run test:server
+      # CI is set here, so a lint warning fails the build.
+      - run: npm run build

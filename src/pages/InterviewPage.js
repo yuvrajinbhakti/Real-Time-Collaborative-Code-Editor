@@ -1,9 +1,59 @@
 import './InterviewPage.css';
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import InterviewRoom from '../components/InterviewRoom';
 import { fetchInterview } from '../api';
 import { MAX_NAME, rememberedName, rememberName } from '../session';
+
+/*
+ * The room is most of the application: the editor, the merge engine, the
+ * socket. It is fetched apart from the page, so the first page and this one
+ * arrive without it, and asked for as soon as somebody is on their way in,
+ * so it is usually here by the time they have typed a name.
+ */
+const loadRoom = () => import('../components/InterviewRoom');
+
+/*
+ * A page that was open across a deploy names a room that is no longer
+ * served. The page as it is now names the one that is, so it is fetched
+ * again: once, and only with a network to fetch it over. If the room still
+ * cannot be had, that is said (see `brokenPage` in App.js).
+ */
+const REFETCHED = 'interview-room-refetched';
+const refetched = {
+    already() {
+        try {
+            return window.sessionStorage.getItem(REFETCHED) !== null;
+        } catch {
+            // Nowhere to have noted it, so no way to stop at once: do not start.
+            return true;
+        }
+    },
+    note(happened) {
+        try {
+            if (happened) window.sessionStorage.setItem(REFETCHED, '1');
+            else window.sessionStorage.removeItem(REFETCHED);
+        } catch {
+            // As above.
+        }
+    },
+};
+const InterviewRoom = lazy(() =>
+    loadRoom().then(
+        (room) => {
+            refetched.note(false);
+            return room;
+        },
+        (error) => {
+            if (!navigator.onLine || refetched.already()) throw error;
+            refetched.note(true);
+            window.location.reload();
+            // Never settles: the page is on its way out.
+            return new Promise(() => {});
+        }
+    )
+);
+
+const opening = <div className="iv-gate">Opening the interview…</div>;
 
 /**
  * The way into an interview.
@@ -24,6 +74,11 @@ const InterviewPage = () => {
     const [draft, setDraft] = useState('');
 
     useEffect(() => {
+        // A failure here is not the end of it: drawing the room asks again, and says so if that fails.
+        loadRoom().catch(() => {});
+    }, []);
+
+    useEffect(() => {
         let cancelled = false;
         setFound(null);
         fetchInterview(roomId).then((answer) => {
@@ -34,9 +89,7 @@ const InterviewPage = () => {
         };
     }, [roomId, asked]);
 
-    if (found === null) {
-        return <div className="iv-gate">Opening the interview…</div>;
-    }
+    if (found === null) return opening;
 
     if (found.failed) {
         return (
@@ -96,7 +149,11 @@ const InterviewPage = () => {
         );
     }
 
-    return <InterviewRoom roomId={roomId} name={name} interview={interview} />;
+    return (
+        <Suspense fallback={opening}>
+            <InterviewRoom roomId={roomId} name={name} interview={interview} />
+        </Suspense>
+    );
 };
 
 export default InterviewPage;

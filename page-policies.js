@@ -26,6 +26,7 @@
  * Shared between both servers for the usual reason.
  */
 
+const express = require('express');
 const path = require('path');
 
 const APP_POLICY = [
@@ -85,4 +86,22 @@ function attach(app) {
   });
 }
 
-module.exports = { attach };
+/**
+ * The built page.
+ *
+ * Everything under /static has a hash of its contents in its name, so a
+ * browser may keep it for good: a changed file is a different name. They
+ * were sent with `max-age=0`, and every visit asked for all of them again.
+ * index.html names them, has no hash of its own, and is asked for each time.
+ *
+ * One that is not there is a 404. The catch-all after this used to answer
+ * with the page itself, as a 200: a script whose contents were HTML, which
+ * is what a browser holding last week's page gets after a deploy.
+ */
+function serveBuild(app, dir) {
+  app.use('/static', express.static(path.join(dir, 'static'), { immutable: true, maxAge: '1y' }));
+  app.use('/static', (req, res) => res.status(404).end());
+  app.use(express.static(dir));
+}
+
+module.exports = { attach, serveBuild };
