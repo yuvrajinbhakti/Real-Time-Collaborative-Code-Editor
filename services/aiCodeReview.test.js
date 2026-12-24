@@ -18,6 +18,7 @@ const KEY = 'test-key-not-real';
 
 function loadService(env = {}) {
   delete process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_FALLBACK_MODEL;
   delete process.env.GEMINI_THINKING_LEVEL;
   delete process.env.OPENAI_API_KEY;
   delete process.env.AI_PROVIDER;
@@ -28,7 +29,13 @@ function loadService(env = {}) {
     else process.env[name] = value;
   }
   delete require.cache[SERVICE];
-  return require(SERVICE);
+  const service = require(SERVICE);
+  // Asking again waits a moment first. Not here: how long is counted instead.
+  service.paused = [];
+  service.pause = async (ms) => {
+    service.paused.push(ms);
+  };
+  return service;
 }
 
 /** What the model is asked, as `buildAnalysisPrompt` gives it: the instructions, and the code apart from them. */
@@ -291,6 +298,221 @@ test('a review being made, or already made, is not asked for or counted a second
   assert.equal(service.underWay.size, 0);
   stubFetch(reply);
   assert.equal((await service.analyzeCode('x = 3', 'python', asker)).overall_score, 70);
+});
+
+/** What Google answers when it is turning requests away, and the other ways of there being no review. */
+const refusal = (status, message = 'This model is currently experiencing high demand.') => ({
+  ok: false,
+  status,
+  statusText: 'No',
+  json: async () => ({ error: { message } }),
+});
+const tooSlow = () => {
+  throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+};
+
+/** `fetch` answering with each of `replies` in turn, and with the last from then on. A function is called for its reply. */
+function stubFetchInTurn(...replies) {
+  const calls = [];
+  global.fetch = async (url) => {
+    const reply = replies[Math.min(calls.length, replies.length - 1)];
+    calls.push(String(url));
+    return typeof reply === 'function' ? reply() : reply;
+  };
+  return calls;
+}
+
+const modelsAsked = (calls) => calls.map((url) => url.match(/\/models\/([^:]+):/)?.[1] ?? new URL(url).host);
+const quietly = (t) => {
+  const { warn, error } = console;
+  console.warn = () => {};
+  console.error = () => {};
+  t.after(() => Object.assign(console, { warn, error }));
+};
+
+test('a model that says it is in trouble is asked once more, and then a second model is asked instead', async (t) => {
+  quietly(t);
+  const good = answer([{ text: reviewOf() }]);
+
+  // In trouble, and then not: the same model, after a moment.
+  let service = loadService();
+  let calls = stubFetchInTurn(refusal(503), good);
+  assert.equal((await service.analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash']);
+  assert.equal(service.paused.length, 1);
+  assert.ok(service.paused[0] >= 1000 && service.paused[0] <= 1500, `paused ${service.paused[0]} ms`);
+
+  // Still in trouble: the second model, and its review is the review.
+  service = loadService();
+  calls = stubFetchInTurn(refusal(503), refusal(500), good);
+  assert.equal((await service.analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.equal(service.paused.length, 1, 'the second model is not waited for');
+
+  // Nothing answers: three calls and no more, and the last failure is the one told.
+  service = loadService();
+  calls = stubFetchInTurn(refusal(503), refusal(503), refusal(429));
+  await assert.rejects(service.analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider-busy' });
+  assert.equal(calls.length, 3);
+});
+
+test('a model that is slow, or out of allowance, is not asked again: the second model is', async (t) => {
+  quietly(t);
+  const good = answer([{ text: reviewOf() }]);
+  for (const first of [tooSlow, refusal(429)]) {
+    const service = loadService();
+    const calls = stubFetchInTurn(first, good);
+    await service.analyzeCode('x = 1', 'python', { userId: 'a' });
+    assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(service.paused.length, 0);
+  }
+
+  // Not to be reached at all is trouble like any other, and is asked about once more.
+  const calls = stubFetchInTurn(() => {
+    throw new TypeError('fetch failed');
+  }, good);
+  await loadService().analyzeCode('x = 1', 'python', { userId: 'a' });
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash']);
+});
+
+test('a request that was refused for what it is, is not put again to anything', async (t) => {
+  quietly(t);
+  for (const status of [400, 403, 404]) {
+    const service = loadService();
+    const calls = stubFetchInTurn(refusal(status, 'no'));
+    await assert.rejects(service.analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider' });
+    assert.equal(calls.length, 1, `asked again after a ${status}`);
+  }
+  // Nor a reply with nothing in it, or one that is not a review: the model answered.
+  for (const reply of [{ ok: true, json: async () => ({ candidates: [] }) }, answer([{ text: 'not a review' }])]) {
+    const calls = stubFetchInTurn(reply);
+    await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+    assert.equal(calls.length, 1);
+  }
+  // And a refusal of the request the second time it was put ends it: the second model is sent the same one.
+  const calls = stubFetchInTurn(refusal(503), refusal(400, 'no'), answer([{ text: reviewOf() }]));
+  await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider' });
+  assert.equal(calls.length, 2);
+});
+
+test('both askings of the first model come out of one part of the wait, and nothing is asked with too little left', async (t) => {
+  quietly(t);
+  const given = [];
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    given.push(ms);
+    return timeout.call(AbortSignal, ms);
+  };
+  // A clock that only a reply moves, so what each asking is given is exact.
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  t.after(() => {
+    AbortSignal.timeout = timeout;
+    Date.now = now;
+  });
+  const after = (ms, reply) => () => {
+    clock += ms;
+    return typeof reply === 'function' ? reply() : reply;
+  };
+  const good = answer([{ text: reviewOf() }]);
+  const review = (service, code) => service.analyzeCode(code, 'python', { userId: 'a' });
+
+  // In trouble after 5 seconds: asked again with what is left of its 20, and the second model with what is left of the 45.
+  let calls = stubFetchInTurn(after(5_000, refusal(503)), after(15_000, tooSlow), good);
+  await review(loadService(), 'x = 1');
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(given.splice(0), [20_000, 15_000, 25_000]);
+
+  // In trouble after 19: there is not enough of its 20 left to ask it again in, and the second model is asked.
+  let service = loadService();
+  calls = stubFetchInTurn(after(19_000, refusal(503)), good);
+  await review(service, 'x = 1');
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(given.splice(0), [20_000, 26_000]);
+  assert.equal(service.paused.length, 0, 'waited to ask what was then not asked');
+
+  // With no second model, the whole of the wait; and slow is then the answer.
+  calls = stubFetchInTurn(after(45_000, tooSlow));
+  await assert.rejects(review(loadService({ GEMINI_FALLBACK_MODEL: 'off' }), 'x = 1'), { name: 'TimeoutError' });
+  assert.deepEqual(given.splice(0), [45_000]);
+  assert.equal(calls.length, 1);
+
+  // In trouble with 4 seconds of it left: not asked again, and nothing more is taken out of the day.
+  service = loadService({ GEMINI_FALLBACK_MODEL: 'off' });
+  calls = stubFetchInTurn(after(41_000, refusal(503)));
+  await assert.rejects(review(service, 'x = 1'), { code: 'provider-down' });
+  assert.equal(calls.length, 1);
+  assert.equal(service.getMetrics().reviewsToday, 1);
+});
+
+test('what the log is told when asking again is the refusal and the model, and nothing of the review', async (t) => {
+  const warned = [];
+  const { warn, error } = console;
+  console.warn = (...told) => warned.push(told.join(' '));
+  console.error = () => {};
+  t.after(() => Object.assign(console, { warn, error }));
+
+  stubFetchInTurn(refusal(503, 'high demand'), refusal(503, 'still high demand'), answer([{ text: reviewOf() }]));
+  await loadService().analyzeCode('typed_by_the_candidate = 1', 'python', { userId: 'an-interview' });
+  assert.deepEqual(warned, [
+    'AI review: Gemini API error: high demand; asking gemini-3.8-flash again',
+    'AI review: Gemini API error: still high demand; asking gemini-3.5-flash-lite instead',
+  ]);
+});
+
+test('the second model is the one named, and there is none when it is off or the same as the first', async (t) => {
+  quietly(t);
+  const good = answer([{ text: reviewOf() }]);
+  const asked = async (env) => {
+    const service = loadService(env);
+    const calls = stubFetchInTurn(refusal(503), refusal(503), good);
+    await service.analyzeCode('x = 1', 'python', { userId: 'a' }).catch(() => {});
+    return [modelsAsked(calls), service.getMetrics().fallbackModel];
+  };
+
+  assert.deepEqual(await asked(), [['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'], 'gemini-3.5-flash-lite']);
+  assert.deepEqual((await asked({ GEMINI_FALLBACK_MODEL: ' gemini-other ' }))[0][2], 'gemini-other');
+  // Stated as nothing is not stated.
+  assert.equal((await asked({ GEMINI_FALLBACK_MODEL: '  ' }))[1], 'gemini-3.5-flash-lite');
+  for (const env of [{ GEMINI_FALLBACK_MODEL: 'OFF' }, { GEMINI_MODEL: 'gemini-one', GEMINI_FALLBACK_MODEL: 'gemini-one' }, { GEMINI_MODEL: 'gemini-3.5-flash-lite' }]) {
+    const [models, fallback] = await asked(env);
+    assert.equal(models.length, 2, JSON.stringify(env));
+    assert.equal(fallback, null);
+  }
+});
+
+test('asking again comes out of the day like asking, and stops when the day is spent', async (t) => {
+  quietly(t);
+  const service = loadService({ AI_REVIEW_DAILY_LIMIT: '4' });
+  let calls = stubFetchInTurn(refusal(503));
+  await assert.rejects(service.analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider-down' });
+  assert.equal(calls.length, 3);
+  assert.equal(service.getMetrics().reviewsToday, 3);
+
+  // One call left in the day: asked once, and not again.
+  calls = stubFetchInTurn(refusal(503));
+  await assert.rejects(service.analyzeCode('x = 2', 'python', { userId: 'a' }), { code: 'provider-down' });
+  assert.equal(calls.length, 1, 'the provider was asked past the limit');
+  assert.equal(service.getMetrics().reviewsToday, 4);
+  await assert.rejects(service.analyzeCode('x = 3', 'python', { userId: 'a' }), { code: 'budget-spent' });
+});
+
+test('OpenAI in trouble is asked once more, and there is no second model to ask', async (t) => {
+  quietly(t);
+  const openai = () => loadService({ GEMINI_API_KEY: undefined, OPENAI_API_KEY: 'openai-key-not-real' });
+  const good = { ok: true, json: async () => ({ choices: [{ message: { content: reviewOf() } }] }) };
+
+  let calls = stubFetchInTurn(refusal(502), good);
+  assert.equal((await openai().analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+  assert.deepEqual(modelsAsked(calls), ['api.openai.com', 'api.openai.com']);
+
+  calls = stubFetchInTurn(refusal(503));
+  await assert.rejects(openai().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider-down' });
+  assert.equal(calls.length, 2);
+  calls = stubFetchInTurn(tooSlow);
+  await assert.rejects(openai().analyzeCode('x = 1', 'python', { userId: 'a' }), { name: 'TimeoutError' });
+  assert.equal(calls.length, 1);
 });
 
 test('a reply that is not a review is an error, not a review made up in its place', () => {

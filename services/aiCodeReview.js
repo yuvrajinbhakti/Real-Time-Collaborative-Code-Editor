@@ -11,6 +11,23 @@ const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const OPENAI_MODEL = 'gpt-4o-mini';
 
 /*
+ * The model asked when the first does not answer. On the live site the first
+ * answered "this model is currently experiencing high demand" to every review
+ * for a week, and a review was asked for once and given up on. A smaller
+ * model is a different queue, and on the free tier a different allowance.
+ *
+ * GEMINI_FALLBACK_MODEL names another; `off` is no second model. It is sent
+ * the same request, thinking level included.
+ */
+const DEFAULT_GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+/** The second model, or null when there is none: `off`, or the first model named twice. */
+function fallbackFrom(stated, first) {
+  const model = (stated ?? '').trim() || DEFAULT_GEMINI_FALLBACK_MODEL;
+  return model.toLowerCase() === 'off' || model === first ? null : model;
+}
+
+/*
  * How hard the model thinks before it answers. Left alone, the default model
  * thinks at "medium", and all of that is time the interviewer waits. On the
  * live site reviews were running past the forty-five seconds they are given;
@@ -37,15 +54,35 @@ function thinkingLevelFrom(stated) {
 const MAX_ISSUES = 12;
 
 /**
- * How long a provider is given to answer one review. An answer that never
- * comes would otherwise hold the interviewer's request, and a connection
- * here, for as long as the provider liked.
+ * How long a provider is given to answer one review, however many times it
+ * is asked. An answer that never comes would otherwise hold the interviewer's
+ * request, and a connection here, for as long as the provider liked.
  */
 const REVIEW_TIMEOUT_MS = 45 * 1000;
 
 /*
- * How many reviews the whole site may have made for it in any twenty-four
- * hours. Each is a call to somebody else's model on this deployment's key,
+ * Asking again. A provider that says it is in trouble is asked once more
+ * after a moment, as Google's own guidance has it; one that is still not
+ * answering, is out of allowance or is slow is not asked a third time, and
+ * the second model is asked instead. Never more than three calls for one
+ * review.
+ *
+ * While there is a second model, the first is given less than the whole wait,
+ * for both times it is asked together, so that what is left is enough for the
+ * second to answer in. And nothing is asked with too little left to be
+ * answered in.
+ */
+const RETRY_PAUSE_MS = 1000;
+const FIRST_MODEL_TIMEOUT_MS = 20 * 1000;
+const LEAST_WORTH_ASKING_MS = 5 * 1000;
+
+const inTrouble = (error) => error.code === 'provider-down';
+const notAnswering = (error) => inTrouble(error) || error.code === 'provider-busy' || error.name === 'TimeoutError';
+
+/*
+ * How many times the whole site may ask a provider in any twenty-four hours:
+ * once for a review, and once more each time one is asked again or of the
+ * second model. Each is a call to somebody else's model on this deployment's key,
  * and anybody can create an interview and be its host, so the limits per
  * interview and per address bound one caller and not the bill: a caller with
  * many addresses and many interviews has as many allowances. This is the one
@@ -151,6 +188,7 @@ class AICodeReviewService {
     this.openaiApiKey = process.env.OPENAI_API_KEY;
     this.geminiApiKey = process.env.GEMINI_API_KEY;
     this.geminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+    this.geminiFallbackModel = fallbackFrom(process.env.GEMINI_FALLBACK_MODEL, this.geminiModel);
     this.geminiThinkingLevel = thinkingLevelFrom(process.env.GEMINI_THINKING_LEVEL);
     this.aiProvider = providerFrom(process.env.AI_PROVIDER, { gemini: this.geminiApiKey, openai: this.openaiApiKey });
 
@@ -188,7 +226,10 @@ class AICodeReviewService {
         ? '✅ AI Code Review service initialized with Gemini API (FREE)'
         : '✅ AI Code Review service initialized with OpenAI API (PAID)'
     );
-    console.log(`  - Reviews a day, for the whole site: ${this.dailyLimit}`);
+    if (this.aiProvider === 'gemini') {
+      console.log(`  - Model: ${this.geminiModel}; when it does not answer: ${this.geminiFallbackModel ?? 'none'}`);
+    }
+    console.log(`  - Calls to the provider a day, for the whole site: ${this.dailyLimit}`);
   }
 
   // Analyze code with AI
@@ -226,7 +267,7 @@ class AICodeReviewService {
   async review(code, language, options) {
     try {
       const prompt = this.buildAnalysisPrompt(code, language, options);
-      const aiResponse = this.aiProvider === 'gemini' ? await this.callGeminiAPI(prompt) : await this.callOpenAI(prompt);
+      const aiResponse = await this.answered(prompt);
       const analysis = this.parseAIResponse(aiResponse, code, language);
       console.log('AI Code Analysis completed', {
         language,
@@ -238,6 +279,61 @@ class AICodeReviewService {
       console.error('AI code analysis failed', error.message);
       throw error;
     }
+  }
+
+  /**
+   * The provider's reply, asked for in each of the ways the note at
+   * `RETRY_PAUSE_MS` gives until one answers: the first model, the first
+   * model again, the second model.
+   *
+   * Every call after the first comes out of the day's allowance as the first
+   * did, so asking again cannot spend more than the site is allowed; with the
+   * day spent, the failure there has been is the answer. What is thrown in
+   * the end is the last failure, which is the one the interviewer can act on.
+   */
+  async answered(prompt) {
+    const gemini = this.aiProvider === 'gemini';
+    const first = gemini ? this.geminiModel : OPENAI_MODEL;
+    const second = gemini ? this.geminiFallbackModel : null;
+    const ways = [
+      { model: first },
+      { model: first, after: inTrouble },
+      ...(second ? [{ model: second, after: notAnswering }] : []),
+    ];
+    const began = Date.now();
+    const deadline = began + REVIEW_TIMEOUT_MS;
+    // Both askings of the first model come out of the one part of the wait:
+    // given it twice over, there was nothing left for the second.
+    const firstDeadline = second ? began + FIRST_MODEL_TIMEOUT_MS : deadline;
+    let error;
+
+    for (const way of ways) {
+      const ofFirst = way.model === first;
+      const until = ofFirst ? firstDeadline : deadline;
+      if (error) {
+        if (!way.after(error)) continue;
+        // Not all at the same moment as everybody else who was just refused.
+        const pauseMs = ofFirst ? RETRY_PAUSE_MS * (1 + Math.random() / 2) : 0;
+        if (until - Date.now() - pauseMs < LEAST_WORTH_ASKING_MS) continue;
+        if (!this.takeAnotherFromTheDay()) break;
+        // A refusal that led here is otherwise never said, if this answers.
+        console.warn(`AI review: ${error.message}; asking ${way.model}${ofFirst ? ' again' : ' instead'}`);
+        if (pauseMs) await this.pause(pauseMs);
+      }
+      // Never nothing: a pause that overran is then slow, like any other wait that ran out.
+      const givenMs = Math.max(1, until - Date.now());
+      try {
+        return gemini ? await this.callGeminiAPI(prompt, { model: way.model, givenMs }) : await this.callOpenAI(prompt, { givenMs });
+      } catch (failed) {
+        error = failed;
+      }
+    }
+    throw error;
+  }
+
+  /** Replaced in the tests, which do not wait. */
+  pause(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**
@@ -331,12 +427,13 @@ Focus on providing actionable feedback that helps improve code quality.
    *
    * @param {string} provider  as it is named in an error
    * @param {string} asking    as it is named in the log: the provider, and which model
+   * @param {{headers: object, body: object, givenMs: number}} request  `givenMs` is how long it is given
    */
-  async ask(provider, asking, url, { headers, body }) {
+  async ask(provider, asking, url, { headers, body, givenMs }) {
     const asked = Date.now();
     const response = await fetch(url, {
       method: 'POST',
-      signal: AbortSignal.timeout(REVIEW_TIMEOUT_MS),
+      signal: AbortSignal.timeout(givenMs),
       headers,
       body: JSON.stringify(body),
     }).catch((error) => {
@@ -362,8 +459,9 @@ Focus on providing actionable feedback that helps improve code quality.
   }
 
   // Call OpenAI API
-  async callOpenAI(prompt) {
+  async callOpenAI(prompt, { givenMs = REVIEW_TIMEOUT_MS } = {}) {
     const { data } = await this.ask('OpenAI', `OpenAI (${OPENAI_MODEL})`, 'https://api.openai.com/v1/chat/completions', {
+      givenMs,
       headers: {
         'Authorization': `Bearer ${this.openaiApiKey}`,
         'Content-Type': 'application/json',
@@ -392,9 +490,10 @@ Focus on providing actionable feedback that helps improve code quality.
   }
 
   // Call Google Gemini API (FREE)
-  async callGeminiAPI(prompt) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.geminiModel)}:generateContent`;
-    const { data, took } = await this.ask('Gemini', `Gemini (${this.geminiModel})`, url, {
+  async callGeminiAPI(prompt, { model = this.geminiModel, givenMs = REVIEW_TIMEOUT_MS } = {}) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const { data, took } = await this.ask('Gemini', `Gemini (${model})`, url, {
+      givenMs,
       headers: {
         'Content-Type': 'application/json',
         // A header, not `?key=`: URLs are what proxies and error reports keep.
@@ -430,7 +529,7 @@ Focus on providing actionable feedback that helps improve code quality.
     // how much of it was thinking, and whether it ran out of room.
     const used = data?.usageMetadata ?? {};
     console.log(
-      `Gemini (${this.geminiModel}) answered in ${took} ms: ` +
+      `Gemini (${model}) answered in ${took} ms: ` +
         `${number(used.thoughtsTokenCount, 0)} tokens of thinking, ${number(used.candidatesTokenCount, 0)} of answer, ` +
         `finished ${said(data?.candidates?.[0]?.finishReason ?? 'without saying why')}`
     );
@@ -599,7 +698,7 @@ Focus on providing actionable feedback that helps improve code quality.
       // Once, and again only after there has been room in between: every
       // request refused from here on would otherwise be a line in the log.
       if (!this.saidSpent) {
-        console.warn(`AI review: the site has made its ${this.dailyLimit} reviews for the day (AI_REVIEW_DAILY_LIMIT); refusing more until the oldest is a day old`);
+        console.warn(`AI review: the site has asked its provider ${this.dailyLimit} times in a day (AI_REVIEW_DAILY_LIMIT); refusing more until the oldest is a day old`);
         this.saidSpent = true;
       }
       throw failure('The site has made as many reviews as it may in a day', 'budget-spent');
@@ -611,12 +710,24 @@ Focus on providing actionable feedback that helps improve code quality.
     this.callsToday.push(now);
   }
 
+  /**
+   * Take one more call out of the day, and say whether there was one to
+   * take. For asking a second time: the first is taken in `checkRateLimit`,
+   * which has just let go of what is older than a day.
+   */
+  takeAnotherFromTheDay(now = Date.now()) {
+    if (this.callsToday.length >= this.dailyLimit) return false;
+    this.callsToday.push(now);
+    return true;
+  }
+
   // Get service metrics
   getMetrics() {
     return {
       isEnabled: this.isEnabled,
       provider: this.aiProvider,
       model: this.aiProvider === 'gemini' ? this.geminiModel : OPENAI_MODEL,
+      fallbackModel: this.aiProvider === 'gemini' ? this.geminiFallbackModel : null,
       cacheSize: this.reviewCache.size,
       rateLimitTrackers: this.rateLimitTracker.size,
       totalRequests: Array.from(this.rateLimitTracker.values())

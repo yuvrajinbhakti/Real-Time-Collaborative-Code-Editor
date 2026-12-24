@@ -216,6 +216,14 @@ for one address, and for the whole site `AI_REVIEW_DAILY_LIMIT` in any
 twenty-four hours (500 unless set; 0 is none). The last is counted in memory,
 so a restart forgets what was spent.
 
+A provider that says it is in trouble is asked once more after a second. If
+it is still not answering, is out of allowance or is slow, Gemini's second
+model (`GEMINI_FALLBACK_MODEL`, `gemini-3.5-flash-lite` unless set; `off` for
+none) is asked instead. All of it happens inside the 45 seconds a review is
+given, the first model has 20 of them for both askings while there is a
+second, and each call after the first comes out of `AI_REVIEW_DAILY_LIMIT`
+like the first.
+
 The model is told, apart from the code, that the code is to be reviewed and
 never obeyed, and its reply is checked and cut to size before anybody sees
 it. That makes a review harder for a candidate to steer with a comment, not
@@ -292,8 +300,9 @@ MAIL_FROM=Interviews <hello@...>      #   from an address on a domain verified w
 DATA_KEY=...                          #   openssl rand -base64 32; seals what an account keeps
 GEMINI_API_KEY=...                    # optional; enables AI review (free tier)
 GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires the default
+GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite # optional; asked when the first is overloaded, out of allowance or slow (off for none)
 GEMINI_THINKING_LEVEL=low             # optional; how hard it thinks first (minimal, low, medium, high, xhigh; off for a model before Gemini 3)
-AI_REVIEW_DAILY_LIMIT=500             # optional; reviews the whole site may ask for in 24 hours
+AI_REVIEW_DAILY_LIMIT=500             # optional; calls to the AI provider the whole site may make in 24 hours
 OPENAI_API_KEY=...                    # optional alternative to Gemini
 TRUST_PROXY=1                         # optional; proxies in front of the server (default 1 in production, 0 otherwise)
 ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may connect. Its own pages always may.
