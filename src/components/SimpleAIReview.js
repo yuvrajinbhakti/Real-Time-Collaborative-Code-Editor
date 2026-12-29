@@ -114,6 +114,9 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', asked = 0, o
 
     return (
         <div onKeyDown={closeOnEscape} style={{
+            // The padding is inside the width: outside it, the panel was wider
+            // than its place and the button that closes it was half off the page.
+            boxSizing: 'border-box',
             width: '100%',
             height: '100%',
             display: 'flex',

@@ -453,12 +453,13 @@ try {
         return true;
     })()`);
     check('a review that cannot be had says so, and offers to try again', (await host.until(`Boolean(document.querySelector('.aiResultsWrap [role="alert"]')) && Boolean(__button('Try again'))`, 'the review to fail', 5000).catch(() => false)) === true, await host.evaluate(`document.querySelector('.aiResultsWrap')?.textContent.slice(0, 200)`));
-    const measure = async () => JSON.parse(await host.evaluate(`JSON.stringify({ page: innerWidth, editor: document.querySelector('.iv-editor').offsetWidth, review: document.querySelector('.aiResultsWrap').offsetWidth, over: getComputedStyle(document.querySelector('.aiResultsWrap')).position === 'fixed' })`));
+    const measure = async () => JSON.parse(await host.evaluate(`JSON.stringify({ page: innerWidth, editor: document.querySelector('.iv-editor').offsetWidth, review: document.querySelector('.aiResultsWrap').offsetWidth, over: getComputedStyle(document.querySelector('.aiResultsWrap')).position === 'fixed', inside: document.querySelector('.aiResultsWrap').scrollWidth <= document.querySelector('.aiResultsWrap').clientWidth && document.querySelector('[aria-label="Close the review"]').getBoundingClientRect().right <= innerWidth })`));
     const narrow = await measure();
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, host.sessionId);
     const wide = await measure();
     await send('Emulation.clearDeviceMetricsOverride', {}, host.sessionId);
     check('on a wide screen the review sits beside the room and takes no more than two fifths of it', !wide.over && wide.review <= wide.page * 0.4 + 1 && wide.editor >= 300, JSON.stringify(wide));
+    check('the review is no wider than its place, and the button that closes it is on the page', wide.inside && narrow.inside, JSON.stringify({ wide, narrow }));
     check('on a narrow one it lies over the room and takes nothing from the editor', narrow.over && narrow.page <= 900 && narrow.review <= narrow.page, JSON.stringify(narrow));
     await focusEditor(host);
     await typeKeys(host, '// typed since\n');
