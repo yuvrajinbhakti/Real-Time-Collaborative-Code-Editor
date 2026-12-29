@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * The interviewer's AI review of the code, asked for when this opens and
- * again from the button.
+ * again from the button here or the one that opened it.
+ *
+ * `asked` counts the presses of the button that opened it: a review is made
+ * for each, so pressing it with the panel already open is not a press that
+ * does nothing.
  *
  * `getCode` is asked each time, only to know whether there is anything to
  * review. The code itself is not sent: the server reviews the room's text as
@@ -14,7 +18,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
  * when it opens, Escape closes it from inside, and the keyboard goes back to
  * `returnFocusTo`, the button that opened it.
  */
-const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, returnFocusTo }) => {
+const SimpleAIReview = ({ roomId, getCode, language = 'javascript', asked = 0, onClose, returnFocusTo }) => {
     const closeRef = useRef(null);
     useEffect(() => {
         const back = returnFocusTo?.current;
@@ -31,7 +35,11 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, ret
     // Why there is no review, when one was asked for and did not come.
     const [problem, setProblem] = useState(null);
 
+    // One at a time: a second button must not put a second review on the key
+    // while the first is still being made.
+    const reviewing = useRef(false);
     const reviewCode = useCallback(async () => {
+        if (reviewing.current) return;
         const code = getCode();
         if (!code.trim()) {
             setReview(null);
@@ -39,6 +47,7 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, ret
             return;
         }
 
+        reviewing.current = true;
         setLoading(true);
         setProblem(null);
         try {
@@ -59,18 +68,19 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', onClose, ret
             console.error('Review failed:', error);
             setProblem('The server could not be reached.');
         } finally {
+            reviewing.current = false;
             setLoading(false);
         }
     }, [getCode, roomId, language]);
 
-    // Once, when the panel opens. Not when the language changes under it:
-    // that would be a review nobody asked for, on somebody else's key.
-    const asked = useRef(false);
+    // Once for each time it was asked for. Not when the language changes
+    // under it: that would be a review nobody asked for, on somebody else's key.
+    const answered = useRef(null);
     useEffect(() => {
-        if (asked.current) return;
-        asked.current = true;
+        if (answered.current === asked) return;
+        answered.current = asked;
         reviewCode();
-    }, [reviewCode]);
+    }, [asked, reviewCode]);
 
     const getSeverityColor = (severity) => {
         switch (severity) {

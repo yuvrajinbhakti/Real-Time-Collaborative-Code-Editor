@@ -441,8 +441,10 @@ try {
         window.__reviewsAsked = 0;
         const real = window.fetch;
         window.fetch = (address, init) => {
-            if (String(address).includes('/api/ai-review/create')) __reviewsAsked += 1;
-            return real(address, init);
+            if (!String(address).includes('/api/ai-review/create')) return real(address, init);
+            __reviewsAsked += 1;
+            // Held back when asked to be, so that a review can be found still being made.
+            return new Promise((resolve) => setTimeout(resolve, window.__reviewsHeldMs || 0)).then(() => real(address, init));
         };
         __button('AI review').click();
         return true;
@@ -461,6 +463,18 @@ try {
     await host.evaluate(`__button('Try again').click()`);
     const askedAgain = await host.until(`__reviewsAsked === 2`, 'the second review to be asked for', 5000).catch(() => false);
     check('trying again asks the server for a review again, once', askedAgain === true, `asked ${await host.evaluate('__reviewsAsked')} times`);
+    // A review is not asked for while one is being made, so wait for it to end.
+    const answered = `!document.querySelector('[aria-label="Review the code again"]').disabled && Boolean(__button('Try again'))`;
+    await host.until(answered, 'the second review to fail');
+    await host.evaluate(`__button('AI review').click()`);
+    const askedFromTheRoom = await host.until(`__reviewsAsked === 3`, 'the third review to be asked for', 5000).catch(() => false);
+    await host.until(answered, 'the third review to fail');
+    check('the button that opened the review asks for another while it is open, once', askedFromTheRoom === true && (await host.evaluate('__reviewsAsked')) === 3 && await host.evaluate(`Boolean(document.querySelector('.aiResultsWrap'))`), `asked ${await host.evaluate('__reviewsAsked')} times`);
+    await host.evaluate(`(() => { window.__reviewsHeldMs = 600; __button('AI review').click(); __button('AI review').click(); return true; })()`);
+    await host.until(`__reviewsAsked >= 4`, 'the fourth review to be asked for', 3000).catch(() => false);
+    await host.until(answered, 'the fourth review to fail');
+    check('pressing it while a review is being made asks for no second one', (await host.evaluate('__reviewsAsked')) === 4, `asked ${await host.evaluate('__reviewsAsked')} times`);
+    await host.evaluate(`window.__reviewsHeldMs = 0; true`);
     await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
     await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close');
     check('closing the review while typing leaves the keyboard in the code', await host.evaluate(inEditor));

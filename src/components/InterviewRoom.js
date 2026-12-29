@@ -71,6 +71,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     // can arrive before the page has been drawn again.
     const runningMineRef = useRef(false);
     const [showReview, setShowReview] = useState(false);
+    const [reviewsAsked, setReviewsAsked] = useState(0);
     const [question, setQuestion] = useState(null);
     const [questionShown, setQuestionShown] = useState(true);
     const [picking, setPicking] = useState(false);
@@ -382,6 +383,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             return;
         }
         setShowReview(true);
+        setReviewsAsked((count) => count + 1);
     };
 
     const absent = recent.filter((person) => !clients.some((client) => client.username === person.username));
@@ -604,6 +606,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                             roomId={roomId}
                             getCode={currentCode}
                             language={language}
+                            asked={reviewsAsked}
                             onClose={closeReview}
                             returnFocusTo={reviewToggleRef}
                         />
