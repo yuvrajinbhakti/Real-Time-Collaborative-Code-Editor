@@ -402,16 +402,104 @@ test('a request that was refused for what it is, is not put again to anything', 
     await assert.rejects(service.analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider' });
     assert.equal(calls.length, 1, `asked again after a ${status}`);
   }
-  // Nor a reply with nothing in it, or one that is not a review: the model answered.
-  for (const reply of [{ ok: true, json: async () => ({ candidates: [] }) }, answer([{ text: 'not a review' }])]) {
-    const calls = stubFetchInTurn(reply);
-    await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
-    assert.equal(calls.length, 1);
-  }
   // And a refusal of the request the second time it was put ends it: the second model is sent the same one.
   const calls = stubFetchInTurn(refusal(503), refusal(400, 'no'), answer([{ text: reviewOf() }]));
   await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'provider' });
   assert.equal(calls.length, 2);
+});
+
+test('a reply that cannot be read is asked for once more, at once and of the same model, and no third time', async (t) => {
+  quietly(t);
+  const good = answer([{ text: reviewOf() }]);
+  const nothing = { ok: true, json: async () => ({ candidates: [] }) };
+  const notAReview = answer([{ text: JSON.stringify([{ overall_score: 70, summary: 'fine' }]) }]);
+
+  // Whichever way it could not be read, the same model is asked, and what it then says is the review.
+  for (const unreadable of [nothing, notAReview, answer([{ text: 'I could not review this.' }])]) {
+    const service = loadService();
+    const calls = stubFetchInTurn(unreadable, good);
+    assert.equal((await service.analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+    assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash']);
+    assert.deepEqual(service.paused, [], 'a provider that answered is not waited for');
+  }
+
+  // Twice is the answer: the second model is for a first that does not answer, and this one did.
+  let calls = stubFetchInTurn(notAReview);
+  await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash']);
+
+  // The second reply is read as the first was: one that is no review is not let through for having been asked for twice.
+  calls = stubFetchInTurn(nothing, answer([{ text: JSON.stringify({ overall_score: 80 }) }]));
+  await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.equal(calls.length, 2);
+
+  // In trouble when asked again is still what the second model is for.
+  calls = stubFetchInTurn(notAReview, refusal(503), good);
+  assert.equal((await loadService().analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+
+  // And one that could not be read after trouble has had its second asking.
+  calls = stubFetchInTurn(refusal(503), notAReview, good);
+  await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.equal(calls.length, 2);
+
+  // Nor is the second model asked twice: it is the last there is to ask.
+  calls = stubFetchInTurn(tooSlow, notAReview, good);
+  await assert.rejects(loadService().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.deepEqual(modelsAsked(calls), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+
+  // OpenAI the same: once more, and that is all.
+  const openai = () => loadService({ GEMINI_API_KEY: undefined, OPENAI_API_KEY: 'openai-key-not-real' });
+  const said = (content) => ({ ok: true, json: async () => ({ choices: [{ message: { content } }] }) });
+  calls = stubFetchInTurn(said('[]'), said(reviewOf()));
+  assert.equal((await openai().analyzeCode('x = 1', 'python', { userId: 'a' })).overall_score, 70);
+  assert.equal(calls.length, 2);
+  calls = stubFetchInTurn(said('[]'));
+  await assert.rejects(openai().analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.equal(calls.length, 2);
+});
+
+test('asking again for a reply that could not be read comes out of the day, and is not done with the day spent', async (t) => {
+  quietly(t);
+  const notAReview = answer([{ text: '{}' }]);
+  const service = loadService({ AI_REVIEW_DAILY_LIMIT: '3' });
+  let calls = stubFetchInTurn(notAReview);
+  await assert.rejects(service.analyzeCode('x = 1', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.equal(calls.length, 2);
+  assert.equal(service.getMetrics().reviewsToday, 2);
+
+  // One call left in the day: asked once, and not again.
+  calls = stubFetchInTurn(notAReview, answer([{ text: reviewOf() }]));
+  await assert.rejects(service.analyzeCode('x = 2', 'python', { userId: 'a' }), { code: 'unreadable' });
+  assert.equal(calls.length, 1, 'the provider was asked past the limit');
+  assert.equal(service.getMetrics().reviewsToday, 3);
+});
+
+test('the log is told which part of a reply was missing and that it is asked for again, and nothing of the reply', async (t) => {
+  const told = [];
+  const { warn, error } = console;
+  console.warn = (...said) => told.push(said.join(' '));
+  console.error = (...said) => told.push(said.join(' '));
+  t.after(() => Object.assign(console, { warn, error }));
+
+  const reply = JSON.stringify({ summary: 'typed_by_the_candidate is assigned', verdict: 'typed_by_the_candidate' });
+  stubFetchInTurn(answer([{ text: reply }]), answer([{ text: reviewOf() }]));
+  await loadService().analyzeCode('typed_by_the_candidate = 1', 'python', { userId: 'an-interview' });
+  assert.deepEqual(told, [
+    `AI review reply was not a review: no score (${reply.length} characters)`,
+    'AI review: The review could not be read; asking gemini-3.8-flash again',
+  ]);
+
+  const service = loadService();
+  const missing = (sent) => {
+    told.length = 0;
+    assert.throws(() => service.parseAIResponse(sent, 'x = 1', 'python'), { code: 'unreadable' });
+    return told[0].replace(/ \(\d+ characters\)$/, '');
+  };
+  assert.equal(missing('[{"overall_score": 70, "summary": "fine"}]'), 'AI review reply was not a review: a list');
+  assert.equal(missing('I could not review this.'), 'AI review reply was not a review: not a JSON object');
+  assert.equal(missing('{"overall_score": 70}'), 'AI review reply was not a review: no summary');
+  assert.equal(missing('{"error": "no"}'), 'AI review reply was not a review: no score, no summary');
 });
 
 test('both askings of the first model come out of one part of the wait, and nothing is asked with too little left', async (t) => {

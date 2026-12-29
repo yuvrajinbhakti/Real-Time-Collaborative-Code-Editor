@@ -219,7 +219,8 @@ so a restart forgets what was spent.
 A provider that says it is in trouble is asked once more after a second. If
 it is still not answering, is out of allowance or is slow, Gemini's second
 model (`GEMINI_FALLBACK_MODEL`, `gemini-3.5-flash-lite` unless set; `off` for
-none) is asked instead. All of it happens inside the 45 seconds a review is
+none) is asked instead. A reply that cannot be read as a review is asked for
+once more of the same model, at once, and the second model is asked only if that asking does not answer. All of it happens inside the 45 seconds a review is
 given, the first model has 20 of them for both askings while there is a
 second, and each call after the first comes out of `AI_REVIEW_DAILY_LIMIT`
 like the first.

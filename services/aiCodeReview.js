@@ -68,6 +68,12 @@ const REVIEW_TIMEOUT_MS = 45 * 1000;
  * the second model is asked instead. Never more than three calls for one
  * review.
  *
+ * A reply that cannot be read is asked for once more too, at once and of the
+ * same model: the model answered, so there is nothing to wait for. One review
+ * in a dozen came back complete and not a review, and the same request made
+ * again was one. Being unreadable is not what the second model is for: it is
+ * asked only if the first, asked again, then does not answer.
+ *
  * While there is a second model, the first is given less than the whole wait,
  * for both times it is asked together, so that what is left is enough for the
  * second to answer in. And nothing is asked with too little left to be
@@ -78,6 +84,7 @@ const FIRST_MODEL_TIMEOUT_MS = 20 * 1000;
 const LEAST_WORTH_ASKING_MS = 5 * 1000;
 
 const inTrouble = (error) => error.code === 'provider-down';
+const worthAskingAgain = (error) => inTrouble(error) || error.code === 'unreadable';
 const notAnswering = (error) => inTrouble(error) || error.code === 'provider-busy' || error.name === 'TimeoutError';
 
 /*
@@ -268,8 +275,7 @@ class AICodeReviewService {
   async review(code, language, options) {
     try {
       const prompt = this.buildAnalysisPrompt(code, language, options);
-      const aiResponse = await this.answered(prompt);
-      const analysis = this.parseAIResponse(aiResponse, code, language);
+      const analysis = await this.answered(prompt, (reply) => this.parseAIResponse(reply, code, language));
       console.log('AI Code Analysis completed', {
         language,
         codeLength: code.length,
@@ -283,22 +289,24 @@ class AICodeReviewService {
   }
 
   /**
-   * The provider's reply, asked for in each of the ways the note at
-   * `RETRY_PAUSE_MS` gives until one answers: the first model, the first
-   * model again, the second model.
+   * The provider's reply as `read` makes of it, asked for in each of the ways
+   * the note at `RETRY_PAUSE_MS` gives until one answers with something that
+   * can be read: the first model, the first model again, the second model.
+   * A reply is read here and nowhere after, so that one asked for again is
+   * checked as the first was, and there is no way to be handed one unread.
    *
    * Every call after the first comes out of the day's allowance as the first
    * did, so asking again cannot spend more than the site is allowed; with the
    * day spent, the failure there has been is the answer. What is thrown in
    * the end is the last failure, which is the one the interviewer can act on.
    */
-  async answered(prompt) {
+  async answered(prompt, read) {
     const gemini = this.aiProvider === 'gemini';
     const first = gemini ? this.geminiModel : OPENAI_MODEL;
     const second = gemini ? this.geminiFallbackModel : null;
     const ways = [
       { model: first },
-      { model: first, after: inTrouble },
+      { model: first, after: worthAskingAgain },
       ...(second ? [{ model: second, after: notAnswering }] : []),
     ];
     const began = Date.now();
@@ -314,7 +322,8 @@ class AICodeReviewService {
       if (error) {
         if (!way.after(error)) continue;
         // Not all at the same moment as everybody else who was just refused.
-        const pauseMs = ofFirst ? RETRY_PAUSE_MS * (1 + Math.random() / 2) : 0;
+        // A provider that answered has nothing to recover from.
+        const pauseMs = ofFirst && inTrouble(error) ? RETRY_PAUSE_MS * (1 + Math.random() / 2) : 0;
         if (until - Date.now() - pauseMs < LEAST_WORTH_ASKING_MS) continue;
         if (!this.takeAnotherFromTheDay()) break;
         // A refusal that led here is otherwise never said, if this answers.
@@ -324,7 +333,7 @@ class AICodeReviewService {
       // Never nothing: a pause that overran is then slow, like any other wait that ran out.
       const givenMs = Math.max(1, until - Date.now());
       try {
-        return gemini ? await this.callGeminiAPI(prompt, { model: way.model, givenMs }) : await this.callOpenAI(prompt, { givenMs });
+        return await read(gemini ? await this.callGeminiAPI(prompt, { model: way.model, givenMs }) : await this.callOpenAI(prompt, { givenMs }));
       } catch (failed) {
         error = failed;
       }
@@ -594,8 +603,12 @@ Focus on providing actionable feedback that helps improve code quality.
     const score = isReview ? number(analysis.overall_score) : undefined;
     const summary = isReview ? text(analysis.summary, null, MAX_SUMMARY) : null;
     if (score === undefined || summary === null) {
-      // How much came, not what: a reply quotes the code it was sent.
-      console.error(`AI review reply was not a review (${String(aiResponse).length} characters)`);
+      // How much came and which part was missing, in words of this file's
+      // own. Never what came: a reply quotes the code it was sent.
+      const missing = !isReview
+        ? [Array.isArray(analysis) ? 'a list' : 'not a JSON object']
+        : [score === undefined && 'no score', summary === null && 'no summary'].filter(Boolean);
+      console.error(`AI review reply was not a review: ${missing.join(', ')} (${String(aiResponse).length} characters)`);
       throw failure('The review could not be read', 'unreadable');
     }
 
