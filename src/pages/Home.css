@@ -1,0 +1,382 @@
+/**
+ * The first page.
+ *
+ * It was a name box in the middle of an empty window, which said what to do
+ * and not what for. It now says what the room is, shows it, and still has the
+ * name box and the button before anything has to be scrolled.
+ *
+ * The colours are the room's: the page a visitor lands on and the page the
+ * button takes them to should look like one thing.
+ */
+
+.home {
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    color: #f2f2f2;
+}
+
+.home-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.home-top,
+.home-hero,
+.home-what,
+.home-foot {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 1160px;
+    margin: 0 auto;
+    padding-left: 32px;
+    padding-right: 32px;
+}
+
+.home-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 24px;
+    padding-top: 22px;
+}
+
+/* Takes what height the window has to spare, so the pitch sits in the middle
+   of a tall window and under the top of a short one. */
+.home-hero {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 56px;
+    padding-top: 56px;
+    padding-bottom: 72px;
+}
+
+.home-pitch h1 {
+    margin: 0;
+    font-size: clamp(2.1rem, 4vw, 3rem);
+    line-height: 1.08;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+}
+
+.home-pitch h1 em {
+    font-style: normal;
+    color: #4aed88;
+}
+
+.home-lede {
+    max-width: 30em;
+    margin: 18px 0 0;
+    font-size: 1.1rem;
+    line-height: 1.55;
+    color: #c9cbd6;
+}
+
+.home-start {
+    display: flex;
+    gap: 10px;
+    max-width: 460px;
+    margin-top: 30px;
+}
+
+.home-start .inputBox {
+    flex: 1;
+    min-width: 0;
+    margin-bottom: 0;
+}
+
+.home-start .btn {
+    flex: none;
+    padding-left: 18px;
+    padding-right: 18px;
+}
+
+.home-startNote {
+    max-width: 34em;
+    margin: 14px 0 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #9aa0b4;
+}
+
+/* The room in small. */
+.rp {
+    border: 1px solid #343746;
+    border-radius: 10px;
+    background: #282a36;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+    font-size: 13px;
+    overflow: hidden;
+    user-select: none;
+}
+
+.rp-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid #343746;
+    background: #1c1e29;
+}
+
+.rp-question {
+    font-weight: 600;
+}
+
+/* In ems, so that they shrink with the picture where it is drawn smaller. */
+.rp-easy,
+.rp-recorded,
+.rp-language,
+.rp-run {
+    padding: 0.15em 0.65em;
+    border: 1px solid #454a5f;
+    border-radius: 5px;
+    font-size: 0.92em;
+    white-space: nowrap;
+}
+
+.rp-easy,
+.rp-run {
+    border-color: #4aed88;
+    background: #4aed88;
+    font-weight: 600;
+    color: #10131a;
+}
+
+.rp-recorded {
+    margin-left: auto;
+    border-color: #ff9c8a;
+    font-weight: 600;
+    color: #ff9c8a;
+}
+
+.rp-language {
+    background: #2a2d3c;
+}
+
+.rp-code {
+    margin: 0;
+    padding: 18px 16px 18px 0;
+    list-style: none;
+    counter-reset: line;
+    font-family: var(--mono);
+    line-height: 1.75;
+    white-space: pre;
+}
+
+.rp-code li {
+    counter-increment: line;
+}
+
+.rp-code li::before {
+    content: counter(line);
+    display: inline-block;
+    width: 2.6em;
+    margin-right: 1em;
+    text-align: right;
+    color: #6272a4;
+}
+
+.rp-k {
+    color: #ff79c6;
+}
+
+.rp-f {
+    color: #50fa7b;
+}
+
+.rp-n {
+    color: #bd93f9;
+}
+
+/* A caret as the room draws somebody else's: a line of no width with their
+   name over it, so it moves no text. */
+.rp-caret {
+    position: relative;
+    display: inline-block;
+    width: 0;
+    height: 1.2em;
+    border-left: 2px solid var(--theirs);
+    vertical-align: text-bottom;
+}
+
+.rp-caret.is-host {
+    --theirs: #f1c75b;
+}
+
+.rp-caret.is-candidate {
+    --theirs: #8be9fd;
+}
+
+.rp-caretName {
+    position: absolute;
+    bottom: 100%;
+    left: -2px;
+    padding: 1px 5px;
+    border-radius: 3px 3px 3px 0;
+    background: var(--theirs);
+    font: 0.77em/1.4 system-ui, sans-serif;
+    color: #0b1021;
+    white-space: nowrap;
+}
+
+/* Hers is at the end of the longest line, a few letters from the edge of the
+   picture on a narrow screen: to the left of the caret, it is never cut. */
+.rp-caret.is-host .rp-caretName {
+    left: auto;
+    right: 0;
+    border-radius: 3px 3px 0 3px;
+}
+
+.rp-typed {
+    display: inline-block;
+    overflow: hidden;
+    vertical-align: bottom;
+}
+
+.rp-output {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    padding: 10px 16px;
+    border-top: 1px solid #343746;
+    background: #14161f;
+}
+
+.rp-outputName {
+    font-weight: 600;
+}
+
+.rp-printed {
+    font-family: var(--mono);
+}
+
+/* The one thing on the page that moves, once: the last line is typed, and
+   then what it printed is there. Where it does not move, the picture is the
+   end of that, which is what is drawn above. */
+@media (prefers-reduced-motion: no-preference) {
+    .rp-typed {
+        animation: rp-type 2.2s steps(var(--typed), end) 0.7s both;
+    }
+
+    .rp-printed {
+        animation: rp-print 0.3s ease-out 3.2s both;
+    }
+
+    @keyframes rp-type {
+        from {
+            width: 0;
+        }
+
+        to {
+            width: calc(var(--typed) * 1ch);
+        }
+    }
+
+    @keyframes rp-print {
+        from {
+            opacity: 0;
+        }
+    }
+}
+
+.home-what {
+    padding-bottom: 56px;
+}
+
+/* The line over it is the heading's, so that it is as wide as the words under
+   it and not as the page's padding. */
+.home-what h2 {
+    margin: 0 0 26px;
+    padding-top: 44px;
+    border-top: 1px solid #343746;
+    font-size: 1.35rem;
+    letter-spacing: -0.01em;
+}
+
+.home-what dl {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 30px 44px;
+    margin: 0;
+}
+
+.home-what dt {
+    font-weight: 600;
+}
+
+.home-what dd {
+    margin: 6px 0 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: #9aa0b4;
+}
+
+.home-foot {
+    padding-top: 20px;
+    padding-bottom: 24px;
+    font-size: 13px;
+    color: #9aa0b4;
+}
+
+.home-foot a {
+    color: #4aed88;
+}
+
+@media (max-width: 900px) {
+    .home-hero {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 40px;
+        padding-top: 36px;
+        padding-bottom: 48px;
+    }
+
+    .home-what dl {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 560px) {
+    .home-top,
+    .home-hero,
+    .home-what,
+    .home-foot {
+        padding-left: 20px;
+        padding-right: 20px;
+    }
+
+    .home-start {
+        flex-direction: column;
+    }
+
+    .home-what dl {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 22px;
+    }
+
+    .rp {
+        font-size: 11px;
+    }
+
+    /* Its place in the bar goes to the things that are the room's own. */
+    .rp-language {
+        display: none;
+    }
+}
+
+/* The narrowest phones: small enough that the longest line still ends inside. */
+@media (max-width: 360px) {
+    .rp {
+        font-size: 9px;
+    }
+
+    .rp-code li::before {
+        width: 2em;
+        margin-right: 0.6em;
+    }
+}

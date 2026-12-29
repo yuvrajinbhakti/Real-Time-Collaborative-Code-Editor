@@ -135,7 +135,43 @@ try {
 
     // --- create
     await host.goto(`${BASE}/`);
-    check('the first page keeps its footer at the foot of the window', await host.until(`document.querySelector('footer')`, 'the first page', 5000).catch(() => false) && await host.evaluate(`getComputedStyle(document.querySelector('footer')).position === 'fixed'`));
+    await host.until(`document.querySelector('footer')`, 'the first page', 5000).catch(() => false);
+    // Asked of the server once it has said whether it makes reviews: before that the list is the same either way.
+    await host.until(`performance.getEntriesByType('resource').some((entry) => entry.name.includes('/api/ai-review/status'))`, 'the first page to ask about reviews', 5000).catch(() => false);
+    const firstPage = async (width, height) => {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, host.sessionId);
+        return JSON.parse(await host.evaluate(`(() => {
+            const box = (element) => element?.getBoundingClientRect() ?? {};
+            const [name, create, foot] = [box(document.querySelector('input[aria-label="Your name"]')), box(__button('Create interview')), box(document.querySelector('footer'))];
+            return JSON.stringify({
+                says: document.querySelector('h1')?.textContent,
+                above: name.top >= 0 && create.bottom <= innerHeight,
+                under: box([...document.querySelectorAll('.home-what dd')].at(-1)).bottom <= foot.top,
+                atFoot: Math.abs(foot.bottom - innerHeight) <= 1,
+                over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                listed: [...document.querySelectorAll('.home-what dt')].map((what) => what.textContent),
+            });
+        })()`));
+    };
+    // Taller than the page, where the footer has to be pushed down to the foot; and as narrow as a phone gets.
+    const [tall, narrowest] = [await firstPage(1440, 1400), await firstPage(320, 640)];
+    await send('Emulation.clearDeviceMetricsOverride', {}, host.sessionId);
+    check('the first page says what this is, with the name and the button to start in view', tall.says === 'Run a coding interview from one link.' && tall.above && narrowest.above, JSON.stringify({ tall, narrowest }));
+    check('it lists what the room has, and no AI review where this server makes none', tall.listed.length === 6 && tall.listed.includes('Playback') && !tall.listed.some((what) => what.includes('AI')), JSON.stringify(tall.listed));
+    check('its footer is under everything, at the foot of a window taller than the page, and no size of it is wider than the window', tall.under && tall.atFoot && narrowest.under && tall.over === 0 && narrowest.over === 0, JSON.stringify({ tall, narrowest }));
+    // The same page on a server that does make them: told so, and drawn again as it is on arriving.
+    await host.evaluate(`(() => {
+        const real = window.fetch;
+        window.fetch = (address, init) => (String(address).includes('/api/ai-review/status') ? Promise.resolve(new Response(JSON.stringify({ success: true, data: { enabled: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } })) : real(address, init));
+        const go = (path) => { history.pushState({}, '', path); dispatchEvent(new PopStateEvent('popstate')); };
+        go('/nothing-here');
+        setTimeout(() => go('/'), 100);
+        window.__realFetch = real;
+        return true;
+    })()`);
+    const withReviews = await host.until(`document.querySelectorAll('.home-what dt').length === 7`, 'the first page to list the AI review', 5000).catch(() => false);
+    check('and lists the AI review where the server says it makes them', withReviews === true && await host.evaluate(`[...document.querySelectorAll('.home-what dt')].at(-1).textContent.includes('AI')`));
+    await host.evaluate(`window.fetch = window.__realFetch; true`);
     await host.evaluate(`__fill('input[aria-label="Your name"]', 'Priya'); __button('Create interview').click()`);
     await host.until(`location.pathname.startsWith('/interview/') && document.querySelector('.CodeMirror')`, 'the room');
     await host.evaluate(`void 0`);

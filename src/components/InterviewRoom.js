@@ -13,6 +13,7 @@ import Client from './Client';
 import Editor from './Editor';
 import KeepInterview from './KeepInterview';
 import ErrorBoundary from './ErrorBoundary';
+import Brand from './Brand';
 import NotesPanel, { NOTES_PANEL_ID } from './NotesPanel';
 import OutputPanel from './OutputPanel';
 import Playback from './Playback';
@@ -396,7 +397,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     return (
         <div className="iv-room">
             <aside className="iv-side">
-                <img className="iv-logo" src="/code-sync.png" alt="Code sync" />
+                <Brand className="iv-logo" />
                 <h3 className="iv-sideHeading">In the room</h3>
                 <div className="iv-people">
                     {clients.map((client) => (
