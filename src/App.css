@@ -139,8 +139,8 @@
 .aiResultsWrap {
     flex: none;
     width: min(450px, 40%);
-    background: #1e1e1e;
-    border-left: 1px solid #333;
+    background: #1c1e29;
+    border-left: 1px solid #343746;
     overflow-y: auto;
 }
 

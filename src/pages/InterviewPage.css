@@ -368,6 +368,253 @@
     line-height: 1.5;
 }
 
+/* The AI review: a panel like the notes, in the room's own colours. It was
+   drawn in colours and emoji of its own, and read as another product's. */
+.iv-review {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    color: #f2f2f2;
+    font-size: 14px;
+}
+
+.iv-reviewNote {
+    margin: 2px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #9aa0b4;
+}
+
+.iv-reviewActions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.iv-reviewBody {
+    flex: 1;
+    min-height: 0;
+    padding: 12px;
+    overflow-y: auto;
+}
+
+.iv-reviewWorking {
+    margin: 0 0 12px;
+    color: #9aa0b4;
+}
+
+.iv-reviewResult {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.iv-reviewResult.is-stale {
+    opacity: 0.6;
+}
+
+.iv-reviewBody .iv-notice {
+    margin-bottom: 12px;
+}
+
+.iv-score {
+    padding: 12px;
+    border-radius: 6px;
+    background: #14161f;
+}
+
+.iv-scoreTotal {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0;
+}
+
+.iv-scoreLabel,
+.iv-scoreOf {
+    color: #9aa0b4;
+}
+
+.iv-scoreTotal strong {
+    font-size: 34px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.iv-scoreParts {
+    display: grid;
+    gap: 6px;
+    margin: 12px 0 0;
+}
+
+.iv-scorePart {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.iv-scorePart dt {
+    min-width: 0;
+}
+
+.iv-scorePart dd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+    color: #c9cbd6;
+}
+
+/* As wide as the widest of them, so that the bars beside them line up. */
+.iv-scoreOutOf {
+    min-width: 5ch;
+    text-align: right;
+}
+
+.iv-scoreBar {
+    width: 96px;
+    height: 6px;
+    border-radius: 3px;
+    background: #2a2d3c;
+    overflow: hidden;
+}
+
+.iv-scoreBar span {
+    display: block;
+    height: 100%;
+    background: #4aed88;
+}
+
+.iv-reviewSummary {
+    margin: 12px 0 0;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.iv-reviewHeading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 8px;
+    font-size: 14px;
+}
+
+.iv-reviewCount {
+    padding: 0 7px;
+    border-radius: 9px;
+    background: #2a2d3c;
+    font-size: 12px;
+    font-weight: 600;
+    color: #c9cbd6;
+}
+
+.iv-reviewNone {
+    margin: 0;
+    color: #9aa0b4;
+}
+
+.iv-issues,
+.iv-reviewList {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.iv-issues {
+    display: grid;
+    gap: 8px;
+}
+
+.iv-issue {
+    padding: 10px 12px;
+    border-left: 3px solid #f1c75b;
+    border-radius: 0 6px 6px 0;
+    background: #14161f;
+    overflow-wrap: anywhere;
+}
+
+.iv-issue.is-critical,
+.iv-issue.is-high {
+    border-left-color: #ff9c8a;
+}
+
+.iv-issue.is-low {
+    border-left-color: #4aed88;
+}
+
+.iv-issue p {
+    margin: 0;
+    line-height: 1.5;
+}
+
+.iv-issueHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.iv-issue p.iv-issueMessage {
+    margin-top: 4px;
+}
+
+.iv-issue p.iv-issueFix {
+    margin-top: 4px;
+    color: #9aa0b4;
+}
+
+.iv-issueType {
+    font-weight: 600;
+    text-transform: capitalize;
+}
+
+.iv-issueLine {
+    flex: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: #9aa0b4;
+}
+
+.iv-severity {
+    padding: 0 7px;
+    border: 1px solid #f1c75b;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #f1c75b;
+}
+
+.iv-severity.is-critical {
+    border-color: #ff9c8a;
+    background: #ff9c8a;
+    color: #10131a;
+}
+
+.iv-severity.is-high {
+    border-color: #ff9c8a;
+    color: #ff9c8a;
+}
+
+.iv-severity.is-low {
+    border-color: #4aed88;
+    color: #4aed88;
+}
+
+.iv-reviewList {
+    display: grid;
+    gap: 6px;
+}
+
+.iv-reviewList li {
+    padding-left: 12px;
+    border-left: 2px solid #343746;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
 /* The interviewer's notes: beside the work, on the far side from the question. */
 .iv-notes {
     flex: none;

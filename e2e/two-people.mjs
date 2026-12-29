@@ -446,6 +446,10 @@ try {
             if (!String(address).includes('/api/ai-review/create')) return real(address, init);
             __reviewsAsked += 1;
             window.__reviewHasDeadline = init?.signal instanceof AbortSignal;
+            // This server has no key and makes no review, so one is handed back here to see how it is shown.
+            const answer = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+            if (window.__reviewToShow) return answer(200, { success: true, data: { analysis: __reviewToShow } });
+            if (window.__reviewRefused) return answer(400, { success: false, message: __reviewRefused, nothingYet: true });
             // Held back when asked to be, until let go, so that a review can be found still being made.
             return new Promise((resolve) => (window.__holdReviews ? __heldReviews.push(resolve) : resolve())).then(() => real(address, init));
         };
@@ -468,7 +472,7 @@ try {
     const askedAgain = await host.until(`__reviewsAsked === 2`, 'the second review to be asked for', 5000).catch(() => false);
     check('trying again asks the server for a review again, once', askedAgain === true, `asked ${await host.evaluate('__reviewsAsked')} times`);
     // A review is not asked for while one is being made, so wait for it to end.
-    const answered = `!document.querySelector('[aria-label="Review the code again"]').disabled && Boolean(__button('Try again'))`;
+    const answered = `!document.querySelector('.iv-reviewAgain').disabled && Boolean(__button('Try again'))`;
     await host.until(answered, 'the second review to fail');
     await host.evaluate(`__button('AI review').click()`);
     const askedFromTheRoom = await host.until(`__reviewsAsked === 3`, 'the third review to be asked for', 5000).catch(() => false);
@@ -498,6 +502,56 @@ try {
     check('opening the review brings the keyboard into it', (await host.until(`Boolean(document.activeElement?.closest('.aiResultsWrap'))`, 'the keyboard to reach the review', 3000).catch(() => false)) === true);
     await press(host, 'Escape', 'Escape', 27);
     check('Escape there closes it and hands the keyboard back', (await host.until(`!document.querySelector('.aiResultsWrap') && document.activeElement === __button('AI review')`, 'the review to close on Escape', 3000).catch(() => false)) === true, await host.evaluate(`document.activeElement.tagName + '.' + document.activeElement.textContent.slice(0, 20)`));
+
+    // --- a review that was made: the score, its four parts, and what was found
+    const long = 'a'.repeat(300);
+    // The review asked for just above may still be on its way, and one asked for now would wait for that one.
+    await host.evaluate(`__button('AI review').click()`);
+    await host.until(answered, 'the review before this one to fail');
+    await host.evaluate(`(() => {
+        window.__reviewToShow = ${JSON.stringify({
+            overall_score: 62,
+            scores: { correctness: 20, completeness: 15, readability: 22, robustness: 5 },
+            summary: `Works for the usual case. ${long}`,
+            issues: [
+                { type: 'bug', severity: 'critical', line: 3, message: `Fails on an empty list. ${long}`, suggestion: 'Return early when there is nothing to add.' },
+                { type: 'style', severity: 'low', line: 9, message: 'The name says little.', suggestion: '' },
+            ],
+            positive_aspects: ['Short and direct.'],
+            recommendations: ['Add a test for the empty list.'],
+        })};
+        document.querySelector('.iv-reviewAgain').click();
+        return true;
+    })()`);
+    const shown = await host.until(`Boolean(document.querySelector('.aiResultsWrap .iv-scoreTotal strong'))`, 'the review to be shown', 5000).catch(() => false);
+    const review = JSON.parse(await host.evaluate(`(() => {
+        const body = document.querySelector('.iv-reviewBody');
+        const inside = document.querySelector('.aiResultsWrap').scrollWidth <= document.querySelector('.aiResultsWrap').clientWidth && body.scrollWidth <= body.clientWidth;
+        // Scrolled to its end, the way to close it is still where it was.
+        body.scrollTop = body.scrollHeight;
+        const close = document.querySelector('[aria-label="Close the review"]').getBoundingClientRect();
+        return JSON.stringify({
+        inside,
+        scrolls: body.scrollTop > 0 && close.top >= 0 && close.bottom <= innerHeight,
+        total: document.querySelector('.iv-scoreTotal strong')?.textContent,
+        parts: [...document.querySelectorAll('.iv-scorePart')].map((part) => part.textContent),
+        bars: [...document.querySelectorAll('.iv-scoreBar span')].map((bar) => bar.style.width),
+        issues: [...document.querySelectorAll('.iv-issue')].map((issue) => issue.querySelector('.iv-severity').textContent + ' ' + issue.querySelector('.iv-issueLine').textContent),
+        text: document.querySelector('.aiResultsWrap').textContent,
+        alert: Boolean(document.querySelector('.aiResultsWrap [role="alert"]')),
+        });
+    })()`));
+    check('a review shows its score and the four parts it is the sum of', shown === true && review.total === '62' && review.parts.join('|') === 'Correctness20/25|Completeness15/25|Readability22/25|Edge cases and tests5/25' && review.bars.join() === '80%,60%,88%,20%' && !review.alert, JSON.stringify({ ...review, text: undefined }));
+    check('it lists what was found, each with how serious it is and where', review.issues.join('|') === 'critical Line 3|low Line 9' && review.text.includes('Fails on an empty list.') && review.text.includes('Fix: Return early when there is nothing to add.') && review.text.includes('Short and direct.') && review.text.includes('Add a test for the empty list.'), JSON.stringify(review.issues));
+    check('a long review scrolls inside its panel and is no wider than it', review.inside && review.scrolls, JSON.stringify({ inside: review.inside, scrolls: review.scrolls }));
+    await host.evaluate(`(() => { __reviewToShow.scores = null; __reviewToShow.overall_score = 40; __reviewToShow.issues = []; document.querySelector('.iv-reviewAgain').click(); return true; })()`);
+    const plain = await host.until(`document.querySelector('.iv-scoreTotal strong')?.textContent === '40' && !document.querySelector('.iv-reviewResult.is-stale')`, 'the second review to be shown', 5000).catch(() => false);
+    check('a review with a total and no parts shows the total alone, and says so when nothing was found', plain === true && await host.evaluate(`!document.querySelector('.iv-scorePart') && document.querySelector('.aiResultsWrap').textContent.includes('No issues were found.')`));
+    await host.evaluate(`(() => { window.__reviewToShow = null; window.__reviewRefused = 'Nothing has been written yet.'; document.querySelector('.iv-reviewAgain').click(); return true; })()`);
+    const refused = await host.until(`Boolean(document.querySelector('.aiResultsWrap .iv-notice')?.textContent.includes('Nothing has been written yet.'))`, 'the review to be refused', 5000).catch(() => false);
+    check('with nothing to review it says so calmly: no failure, nothing to try again, and no review left over from before', refused === true && await host.evaluate(`!document.querySelector('.aiResultsWrap [role="alert"]') && !__button('Try again') && !document.querySelector('.iv-scoreTotal')`), await host.evaluate(`document.querySelector('.iv-reviewBody').textContent.slice(0, 120)`));
+    await host.evaluate(`window.__reviewRefused = null; document.querySelector('[aria-label="Close the review"]').click(); true`);
+    await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close');
 
     // --- more code than a room may hold
     const before = await host.evaluate('__code()');
