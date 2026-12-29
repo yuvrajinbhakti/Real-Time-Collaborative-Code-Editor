@@ -1,12 +1,44 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
+// The review being made for each room, kept outside the panel: closing the
+// panel does not stop the review, so one opened again waits for that review
+// and does not put a second call on the key.
+const beingMade = new Map();
+
+// The server gives a review 45 seconds. Past this nothing is coming, and
+// since every panel for the room waits on the one request, it has to end.
+const GIVEN_UP_AFTER_MS = 60 * 1000;
+
+/**
+ * Ask the server to review the room. What came of it: `{ review }` or
+ * `{ problem }`, and never a rejection.
+ */
+async function askForReview(roomId, language) {
+    try {
+        const response = await fetch('/api/ai-review/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ roomId, language }),
+            // A browser too old to have this waits as long as it always did.
+            signal: AbortSignal.timeout?.(GIVEN_UP_AFTER_MS),
+        });
+        // Not JSON when something in front of the server answered instead of it.
+        const data = await response.json().catch(() => null);
+        if (response.ok && data?.success && data.data?.analysis) return { review: data.data.analysis };
+        return { problem: data?.message || 'The review could not be made.' };
+    } catch (error) {
+        console.error('Review failed:', error);
+        return { problem: 'The server could not be reached.' };
+    }
+}
+
 /**
  * The interviewer's AI review of the code, asked for when this opens and
  * again from the button here or the one that opened it.
  *
  * `asked` counts the presses of the button that opened it: a review is made
  * for each, so pressing it with the panel already open is not a press that
- * does nothing.
+ * does nothing. A press while a review is being made waits for that one.
  *
  * `getCode` is asked each time, only to know whether there is anything to
  * review. The code itself is not sent: the server reviews the room's text as
@@ -35,42 +67,25 @@ const SimpleAIReview = ({ roomId, getCode, language = 'javascript', asked = 0, o
     // Why there is no review, when one was asked for and did not come.
     const [problem, setProblem] = useState(null);
 
-    // One at a time: a second button must not put a second review on the key
-    // while the first is still being made.
-    const reviewing = useRef(false);
     const reviewCode = useCallback(async () => {
-        if (reviewing.current) return;
-        const code = getCode();
-        if (!code.trim()) {
-            setReview(null);
-            setProblem('There is no code to review yet.');
-            return;
+        if (!beingMade.has(roomId)) {
+            if (!getCode().trim()) {
+                setReview(null);
+                setProblem('There is no code to review yet.');
+                return;
+            }
+            const asking = askForReview(roomId, language);
+            beingMade.set(roomId, asking);
+            asking.then(() => beingMade.delete(roomId));
         }
 
-        reviewing.current = true;
         setLoading(true);
         setProblem(null);
-        try {
-            const response = await fetch('/api/ai-review/create', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ roomId, language }),
-            });
-            // Not JSON when something in front of the server answered instead of it.
-            const data = await response.json().catch(() => null);
-            if (response.ok && data?.success && data.data?.analysis) {
-                setReview(data.data.analysis);
-            } else {
-                // The last review stays: it is still a review of what it reviewed.
-                setProblem(data?.message || 'The review could not be made.');
-            }
-        } catch (error) {
-            console.error('Review failed:', error);
-            setProblem('The server could not be reached.');
-        } finally {
-            reviewing.current = false;
-            setLoading(false);
-        }
+        const outcome = await beingMade.get(roomId);
+        // On a problem the last review stays: it is still a review of what it reviewed.
+        if (outcome.review) setReview(outcome.review);
+        else setProblem(outcome.problem);
+        setLoading(false);
     }, [getCode, roomId, language]);
 
     // Once for each time it was asked for. Not when the language changes
