@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { said } = require('../log-line');
 const { LANGUAGES } = require('../src/languages');
+const { SCORE_PARTS, MOST_FOR_A_PART } = require('../src/reviewScore');
 
 /*
  * Google retires model IDs on a published schedule. This used to be a literal
@@ -190,6 +191,16 @@ function text(value, otherwise, most = MAX_SENTENCE) {
 }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+
+/*
+ * What a score is made of. The model was asked for one number out of 100 and
+ * told nothing of what it meant, and the same untouched starting template
+ * came back as 50, as 40 and, with a comment added, as 10. So it is asked for
+ * four smaller numbers, each with what none and all of it look like, and the
+ * total is added up here: a score is then the same sum every time, and the
+ * interviewer can see what it is a sum of.
+ */
+const SCORED = Object.keys(SCORE_PARTS);
 
 class AICodeReviewService {
   constructor() {
@@ -409,9 +420,18 @@ The interviewer reads what you write, and has seen the code and nothing else. Ne
 ANALYSIS REQUIREMENTS:
 ${analysisTypes.map(type => `- ${type.toUpperCase()}: Check for ${type} issues`).join('\n')}
 
+SCORING:
+Score the candidate's solution on four parts, each a whole number from 0 to ${MOST_FOR_A_PART}. Score what is written, by these descriptions, so that the same code is given the same numbers every time:
+- "correctness": does what is written do what it sets out to do? 0 when it does not run or does nothing yet; ${MOST_FOR_A_PART} when it is right for every input it should handle.
+- "completeness": how much of a solution is there? 0 when there is only a placeholder or a starting template; ${MOST_FOR_A_PART} when the problem is solved in full.
+- "readability": names, structure and layout. 0 when it cannot be followed; ${MOST_FOR_A_PART} when it reads easily.
+- "robustness": edge cases, wrong input and tests. 0 when none are thought of; ${MOST_FOR_A_PART} when they are covered.
+Where there is no attempt at a solution yet, only a placeholder or a starting template with or without comments, all four are 0, however tidy it is, and the summary says that nothing has been attempted yet.
+Give no total: it is added up from the four.
+
 Please provide your analysis in the following JSON format:
 {
-  "overall_score": 0-100,
+  "scores": { ${SCORED.map((part) => `"${part}": 0-${MOST_FOR_A_PART}`).join(', ')} },
   "summary": "Brief overview of code quality",
   "issues": [
     {
@@ -600,7 +620,15 @@ Focus on providing actionable feedback that helps improve code quality.
       }
     }
     const isReview = analysis !== null && typeof analysis === 'object' && !Array.isArray(analysis);
-    const score = isReview ? number(analysis.overall_score) : undefined;
+    // The four parts when all four came as numbers, and their sum is the
+    // score. A reply with one total in their place is still a review, and is
+    // shown without the parts it did not give.
+    const given = isReview && analysis.scores !== null && typeof analysis.scores === 'object' ? analysis.scores : {};
+    const scores = SCORED.every((part) => number(given[part]) !== undefined)
+      ? Object.fromEntries(SCORED.map((part) => [part, Math.round(within(number(given[part]), 0, MOST_FOR_A_PART))]))
+      : null;
+    const total = scores ? SCORED.reduce((sum, part) => sum + scores[part], 0) : undefined;
+    const score = total ?? (isReview ? number(analysis.overall_score) : undefined);
     const summary = isReview ? text(analysis.summary, null, MAX_SUMMARY) : null;
     if (score === undefined || summary === null) {
       // How much came and which part was missing, in words of this file's
@@ -621,6 +649,7 @@ Focus on providing actionable feedback that helps improve code quality.
         .slice(0, MAX_ISSUES);
     return {
       overall_score: Math.round(within(score, 0, 100)),
+      scores,
       summary,
       issues: list(analysis.issues)
         .filter((issue) => issue !== null && typeof issue === 'object')

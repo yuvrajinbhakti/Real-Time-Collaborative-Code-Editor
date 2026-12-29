@@ -130,6 +130,29 @@ test('a room with no code, or too much of it, is refused before anything is sent
   assert.deepEqual(asked, []);
 });
 
+test('a room still holding a starting template is told there is nothing to review, and nobody is asked', async () => {
+  asked.length = 0;
+  const { LANGUAGES } = require('./src/languages');
+  const questions = require('./questions');
+  // One of each kind, and not every one: each asking counts against this caller's allowance.
+  const starters = [LANGUAGES.go.starter, questions.list().at(-1).starters.python];
+
+  // As it opens, and with nothing but space around it changed.
+  for (const text of [...starters, `\n${LANGUAGES.javascript.starter}\n\n`]) {
+    const { roomId, cookie } = await createInterview(text);
+    const response = await review({ roomId }, { cookie });
+    assert.equal(response.status, 400, text.slice(0, 40));
+    assert.deepEqual(await response.json(), { success: false, message: 'Nothing has been written yet: the code is still the starting template.', nothingYet: true });
+  }
+  assert.deepEqual(asked, []);
+
+  // Anything typed into it is something to review.
+  const typedInto = `${starters[0]}// my idea: use a map\n`;
+  const { roomId, cookie } = await createInterview(typedInto);
+  assert.equal((await review({ roomId }, { cookie })).status, 200);
+  assert.deepEqual(asked.map(({ code }) => code), [typedInto]);
+});
+
 test('a room that is not open on this server is said to be, and nothing in the request is reviewed in its place', async () => {
   const { roomId, cookie } = await createInterview(null);
   asked.length = 0;

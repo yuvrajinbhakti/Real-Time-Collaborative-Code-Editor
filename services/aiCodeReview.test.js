@@ -645,6 +645,53 @@ test('a reply with no score, or no summary, is not shown as a score of nothing',
   }
 });
 
+test('the model is asked for four parts of a score and told what each is, and for no total', () => {
+  const { system } = loadService().buildAnalysisPrompt('x = 1', 'python', {});
+  for (const part of ['correctness', 'completeness', 'readability', 'robustness']) {
+    assert.match(system, new RegExp(`- "${part}": .+ 0 when .+; 25 when `), part);
+    assert.match(system, new RegExp(`"${part}": 0-25`), part);
+  }
+  assert.match(system, /no attempt at a solution yet.+all four are 0/);
+  assert.match(system, /Give no total/);
+  assert.doesNotMatch(system, /overall_score/);
+});
+
+test('the score is the four parts added up here, whatever total the model gave', () => {
+  const service = loadService();
+  const read = (reply) => service.parseAIResponse(JSON.stringify({ summary: 'fine', ...reply }), 'x = 1', 'python');
+  const parts = (correctness, completeness, readability, robustness) => ({ correctness, completeness, readability, robustness });
+
+  let review = read({ scores: parts(20, 15, 25, 5), overall_score: 99 });
+  assert.equal(review.overall_score, 65);
+  assert.deepEqual(review.scores, parts(20, 15, 25, 5));
+
+  // Nothing attempted is nothing, and each part is a whole number no larger than it may be.
+  assert.equal(read({ scores: parts(0, 0, 0, 0) }).overall_score, 0);
+  review = read({ scores: parts('12', 30, -4, 7.6) });
+  assert.deepEqual(review.scores, parts(12, 25, 0, 8));
+  assert.equal(review.overall_score, 45);
+
+  // A reply with a total and not the four is still a review, shown without parts it did not give.
+  for (const scores of [undefined, null, 'high', [], { correctness: 20 }, { ...parts(20, 15, 25, 5), robustness: 'some' }]) {
+    review = read({ scores, overall_score: 70 });
+    assert.equal(review.overall_score, 70, JSON.stringify(scores));
+    assert.equal(review.scores, null, JSON.stringify(scores));
+  }
+});
+
+test('a reply with neither the four parts nor a total is not a review', (t) => {
+  quietly(t);
+  const service = loadService();
+  for (const reply of [{ summary: 'fine' }, { summary: 'fine', scores: { correctness: 20 } }, { summary: 'fine', scores: {} }]) {
+    assert.throws(() => service.parseAIResponse(JSON.stringify(reply), 'x = 1', 'python'), { code: 'unreadable' }, JSON.stringify(reply));
+  }
+  // And one with the four parts and no summary is still not one.
+  assert.throws(
+    () => service.parseAIResponse(JSON.stringify({ scores: { correctness: 1, completeness: 1, readability: 1, robustness: 1 } }), 'x = 1', 'python'),
+    { code: 'unreadable' }
+  );
+});
+
 test('a number the model wrote as text is that number', () => {
   const review = loadService().parseAIResponse(
     reviewOf({

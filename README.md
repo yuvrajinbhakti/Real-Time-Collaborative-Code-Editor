@@ -230,6 +230,13 @@ never obeyed, and its reply is checked and cut to size before anybody sees
 it. That makes a review harder for a candidate to steer with a comment, not
 impossible, and the panel says so.
 
+The score out of 100 is not the model's: it is asked for four parts out of 25
+each (correctness, completeness, readability, edge cases and tests), told what
+0 and 25 mean for each, and the server adds them up. A total picked in one go
+moved by tens between two readings of the same code. A room still holding its
+starting template is not sent to the model at all: the interviewer is told
+that nothing has been written yet.
+
 When there is no review the interviewer is told which kind of failure it was:
 too many asked for, not set up, the provider out of allowance or in trouble
 itself (503), the provider refusing (502, with its reason in the server's log), a reply that

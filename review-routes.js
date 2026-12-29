@@ -31,7 +31,8 @@ const { hostOnly, onForget } = require('./interview-routes');
 const otRooms = require('./ot-rooms');
 const { callerKey } = require('./address-key');
 const { MAX_REVIEWED_CODE } = require('./src/limits');
-const { DEFAULT_LANGUAGE } = require('./src/languages');
+const { DEFAULT_LANGUAGE, LANGUAGES } = require('./src/languages');
+const questions = require('./questions');
 
 /** What a review can be asked to look for. Anything else asked for is left out. */
 const ANALYSIS_TYPES = ['bugs', 'security', 'performance', 'style', 'maintainability'];
@@ -52,7 +53,11 @@ const asking = () =>
     message: { success: false, message: 'Too many reviews asked for. Try again shortly.' },
   });
 
-const refuse = (res, status, message) => res.status(status).json({ success: false, message });
+const refuse = (res, status, message, more) => res.status(status).json({ success: false, message, ...more });
+
+// Said with a refusal that is nobody's failure: there is nothing of the
+// candidate's to review yet. The page says that calmly, and not as an error.
+const NOTHING_YET = { nothingYet: true };
 
 /**
  * What the interviewer is told when there is no review, by the kind of failure
@@ -73,6 +78,20 @@ const WHY_NOT = {
 
 const NOT_OPEN = 'The interview is not open, so there is no code to review. Open it and try again.';
 const NO_CODE = 'There is no code to review yet.';
+const NOT_STARTED = 'Nothing has been written yet: the code is still the starting template.';
+
+/*
+ * Every text a room opens with: each language's, and each question's for each
+ * language. A room still holding one has nothing of the candidate's in it,
+ * and a model asked to score it gave a different number each time. It is not
+ * asked: there is nothing to review, which costs nothing to say.
+ */
+const STARTERS = new Set(
+  [
+    ...Object.values(LANGUAGES).map(({ starter }) => starter),
+    ...questions.list().flatMap(({ starters }) => Object.values(starters ?? {})),
+  ].map((starter) => starter.trim())
+);
 
 function attach(app, reviewer) {
   // A review quotes the code it is of, so it goes when the interview does.
@@ -108,7 +127,11 @@ function attach(app, reviewer) {
         return;
       }
       if (code.trim().length === 0) {
-        refuse(res, 400, NO_CODE);
+        refuse(res, 400, NO_CODE, NOTHING_YET);
+        return;
+      }
+      if (STARTERS.has(code.trim())) {
+        refuse(res, 400, NOT_STARTED, NOTHING_YET);
         return;
       }
 
