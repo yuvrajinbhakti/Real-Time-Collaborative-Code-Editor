@@ -1,12 +1,15 @@
 # Real-Time Collaborative Code Editor
 
-Multiple people editing one document at once, over WebSockets, with the merge
-logic backed by a property test rather than by hope.
+A coding interview room: one link, a shared editor, code that runs, and a
+recording for the interviewer. Underneath it is several people editing one
+document at once, over WebSockets, with the merge logic backed by a property
+test rather than by hope.
 
-**[Live demo](https://real-time-code-editor-codebuddy.onrender.com/)** · create
-an interview, open its link in a second tab, and type in the same line. The
-demo is on Render's free plan, which sleeps, so the first request after a quiet
-spell can take half a minute to wake.
+**[Live demo](https://real-time-code-editor-codebuddy.onrender.com/)** · type a
+name, create an interview, open its link in a second tab, and type in the same
+line. The demo is on Render's free plan, which sleeps, so the first request
+after a quiet spell can take about a minute to wake; [Keeping it
+awake](#keeping-it-awake) says what stops that.
 
 ---
 
@@ -103,6 +106,11 @@ The editor is now the middle of a coding interview. One person creates the
 interview and gets a link; whoever opens the link joins with a name and nothing
 else.
 
+- **The first page.** It says what the room has before anybody creates one,
+  beside a drawing of it, and asks for a name and nothing else. It names the
+  languages that run, and lists the AI review only where this server makes
+  reviews. Pasted into a chat, the site's address shows a title and a
+  description.
 - **Roles.** The browser that created the interview is the interviewer. That is
   held in an `HttpOnly` cookie the page's own script cannot read, the server
   keeps only a hash of it, and it lapses after an hour of not being used. There
@@ -333,6 +341,28 @@ page in it, runs as a user that is not root, and has no npm, no compiler and no
 never when it is built. Its packages are still everything under
 `dependencies`, and today that includes `react-scripts` and what it brings.
 
+### Keeping it awake
+
+On Render's free plan a web service is stopped after fifteen minutes with no
+traffic, and the next request waits about a minute while it starts. A message
+on an open editing connection counts as traffic, so an interview in progress
+is not stopped. The wait falls on whoever arrives first after a quiet spell,
+and with an invite link that is the candidate.
+
+There are two ways out of it:
+
+- **Pay for the instance.** The `starter` plan does not sleep, and
+  `render.yaml` names it.
+- **Have something ask for `/health` every ten minutes.** Any uptime monitor
+  will, for nothing, and it also says when the site is down. A service that
+  never sleeps uses 744 of the 750 free hours a workspace gets in a month, so
+  there is room for one of them and not for a second: when the hours run out,
+  Render suspends every free service in the workspace until the next month.
+
+Neither stops a restart. Render may restart a free service when it likes, and
+a deploy is one, so set `REDIS_URL` either way: with it the rooms come back,
+and without it they do not.
+
 ## Accounts
 
 Off unless `DATABASE_URL` names a Postgres. With it set the server refuses to
@@ -475,10 +505,20 @@ to other sites, and out of any cache between the server and the page. Errors
 made out of a request are answered without being printed, because they quote
 the request.
 
-**The live demo sleeps.** It is on Render's free plan, so the first request
-after an idle spell can take 30 seconds or more. `render.yaml` names the
+**The live demo sleeps.** It is on Render's free plan, so unless a monitor is
+keeping it awake the first request after fifteen idle minutes waits about a
+minute; see [Keeping it awake](#keeping-it-awake). `render.yaml` names the
 `starter` plan, which does not sleep, so a service created from that file
 differs from the demo in this one way.
+
+**A pasted link shows no picture.** The page has a title and a description for
+a chat or a feed to show, and no image. That tag needs the site's full
+address, and the page is a file built before anybody knows where it will be
+served.
+
+**The room is laid out for a laptop.** It opens on a phone and is cramped
+there. The first page and the page a candidate joins from are the ones checked
+at phone widths.
 
 ## Related
 
