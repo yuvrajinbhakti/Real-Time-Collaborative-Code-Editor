@@ -34,12 +34,15 @@
   color: #0b1021;
   white-space: nowrap;
   pointer-events: none;
-  /* Faded until the editor is hovered: a room with five people in it should not
-     be five permanent labels covering the code they are pointing at. */
-  opacity: 0.55;
-  transition: opacity 120ms ease;
+  /* Not there unless there is news: it covers the code on the line above, and
+     the colour of the caret already says whose it is. */
+  opacity: 0;
+  transition: opacity 300ms ease;
 }
 
-.CodeMirror:hover .remote-cursor-label {
+/* For a moment after the cursor was heard to move: how long is the editor's
+   to say, which takes this class away again. */
+.remote-cursor-label.is-fresh,
+.remote-cursor:hover .remote-cursor-label {
   opacity: 1;
 }

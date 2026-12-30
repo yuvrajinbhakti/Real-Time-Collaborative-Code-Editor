@@ -946,6 +946,115 @@ try {
         network.close();
     }
 
+    // --- the room gets out of the way of the code
+    {
+        const names = (who) => who.evaluate(`JSON.stringify([...document.querySelectorAll('.remote-cursor-label')].map((label) => getComputedStyle(label).opacity))`);
+        const moveTo = (who, line, ch) => who.evaluate(`(() => { const cm = document.querySelector('.CodeMirror').CodeMirror; cm.focus(); cm.setCursor({ line: ${line}, ch: ${ch} }); return true; })()`);
+        await settled();
+        await moveTo(guest, 0, 3);
+        const shown = await host.until(`[...document.querySelectorAll('.remote-cursor-label')].some((label) => getComputedStyle(label).opacity === '1')`, 'the guest’s name over their cursor', 3000).catch(() => false);
+        await sleep(3200);
+        const after = await names(host);
+        // Typed by the host in front of the guest's cursor, which moves it along without the guest moving it.
+        await host.evaluate(`document.querySelector('.CodeMirror').CodeMirror.replaceRange('NUDGE ', { line: 0, ch: 0 }, { line: 0, ch: 0 }, '+input'); true`);
+        await settled();
+        await sleep(400);
+        check('somebody’s name is over their cursor when it moves, and gone again soon after, whoever types beside it', shown === true && after === '["0"]' && (await names(host)) === '["0"]', JSON.stringify({ shown, after, afterTyping: await names(host) }));
+        // At the very place the guest's cursor is: it stays put on the host's
+        // page and moves on the guest's, so where it lands looks like a move.
+        await host.evaluate(`(() => { const cm = document.querySelector('.CodeMirror').CodeMirror; cm.replaceRange('AT', { line: 0, ch: 9 }, { line: 0, ch: 9 }, '+input'); return true; })()`);
+        await settled();
+        await sleep(400);
+        const typedAt = await names(host);
+        // Past what pushes a cursor along being taken for the push it was.
+        await sleep(1100);
+        await guest.evaluate(`(() => { const cm = document.querySelector('.CodeMirror').CodeMirror; const at = cm.getCursor(); cm.replaceRange('', { line: at.line, ch: at.ch - 1 }, at, '+delete'); return true; })()`);
+        const onDeleting = await host.until(`[...document.querySelectorAll('.remote-cursor-label')].some((label) => getComputedStyle(label).opacity === '1')`, 'the guest’s name as they delete', 3000).catch(() => false);
+        check('typing where somebody’s cursor is does not bring their name back, and their own deleting does', typedAt === '["0"]' && onDeleting === true, JSON.stringify({ typedAt, onDeleting }));
+        const rings = JSON.parse(await host.evaluate(`JSON.stringify({
+            people: document.querySelectorAll('.iv-people .client').length,
+            ringed: [...document.querySelectorAll('.client-face.is-ringed')].map((face) => getComputedStyle(face).outlineColor),
+            cursors: [...document.querySelectorAll('.remote-cursor')].map((cursor) => getComputedStyle(cursor).borderLeftColor),
+        })`));
+        check('everybody else’s picture is ringed in the colour of their cursor, and nobody’s own is',
+            rings.people === 2 && rings.ringed.length === 1 && rings.cursors.length === 1 && rings.ringed[0] === rings.cursors[0], JSON.stringify(rings));
+        const firstLine = JSON.parse(await host.evaluate(`(() => {
+            const cm = document.querySelector('.CodeMirror').CodeMirror;
+            const label = document.querySelector('.remote-cursor-label').getBoundingClientRect();
+            const scroller = cm.getScrollerElement().getBoundingClientRect();
+            return JSON.stringify({ line: cm.posFromIndex(0).line, label: Math.round(label.top), scroller: Math.round(scroller.top), bottom: Math.round(label.bottom), text: Math.round(cm.charCoords({ line: 0, ch: 0 }, 'page').top) });
+        })()`));
+        check('a name over a cursor on the first line has room above the code, and is not cut off', firstLine.label >= firstLine.scroller && firstLine.bottom <= firstLine.text + 4, JSON.stringify(firstLine));
+
+        const sizes = async (width, height) => {
+            await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, host.sessionId);
+            await sleep(300);
+            return JSON.parse(await host.evaluate(`(() => {
+                const wide = (selector) => Math.round(document.querySelector(selector)?.getBoundingClientRect().width ?? 0);
+                return JSON.stringify({
+                    editor: wide('.iv-editor'),
+                    question: wide('.iv-question'),
+                    notes: wide('.iv-notes:not([hidden])'),
+                    tall: Math.round(document.querySelector('.iv-editor').getBoundingClientRect().height),
+                    over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                });
+            })()`));
+        };
+        if (await host.evaluate(`Boolean(__button('Show question'))`)) await host.evaluate(`__button('Show question').click()`);
+        if (await host.evaluate(`Boolean(__button('Choose a question'))`)) {
+            await host.evaluate(`__button('Choose a question').click()`);
+            await host.until(`document.querySelectorAll('.iv-bankItem').length`, 'the questions to choose from', 5000);
+            await host.evaluate(`document.querySelector('.iv-bankItem').click()`);
+            await host.until(`__button('Use this question').disabled === false`, 'one of them to be chosen', 3000);
+            await host.evaluate(`__button('Use this question').click()`);
+        }
+        await host.until(`Boolean(document.querySelector('.iv-question'))`, 'a question beside the editor', 5000).catch(() => false);
+        await settled();
+        if (await host.evaluate(`__button('Notes').getAttribute('aria-expanded') !== 'true'`)) await host.evaluate(`__button('Notes').click()`);
+        const laptop = await sizes(1440, 900);
+        // A third thing beside the editor: the question gives way to it.
+        await host.evaluate(`__button('AI review').click()`);
+        await host.until(`Boolean(document.querySelector('.aiResultsWrap'))`, 'the review beside the editor', 3000).catch(() => false);
+        const threeAsked = await sizes(1440, 900);
+        await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
+        await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close', 3000).catch(() => false);
+        const broughtBack = await host.evaluate(`Boolean(__button('Show question'))`);
+        if (broughtBack) await host.evaluate(`__button('Show question').click()`);
+        check('opening the review beside the question and the notes on a laptop hides the question, which a button brings back',
+            threeAsked.question === 0 && threeAsked.notes > 0 && threeAsked.editor >= 540 && broughtBack, JSON.stringify({ threeAsked, broughtBack }));
+        const tablet = await sizes(820, 1180);
+        const phone = await sizes(390, 844);
+        await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, host.sessionId);
+        await host.evaluate(`__button('Notes').click()`);
+        check('with the question and the notes open beside it on a laptop, the editor still has room for a line of code', laptop.question > 0 && laptop.notes > 0 && laptop.editor >= 540 && laptop.over === 0, JSON.stringify(laptop));
+        check('nothing runs off the side of a tablet or a phone, and a phone’s editor is more than a few lines tall', tablet.over === 0 && phone.over === 0 && phone.tall >= 300, JSON.stringify({ tablet, phone }));
+
+        const tall = () => host.evaluate(`document.querySelector('.iv-output').offsetHeight`);
+        const asItComes = await tall();
+        await host.evaluate(`document.querySelector('.iv-split').focus(); true`);
+        await press(host, 'ArrowUp', 'ArrowUp', 38);
+        await sleep(200);
+        const raised = await tall();
+        await host.evaluate(`document.querySelector('.iv-split').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); true`);
+        await sleep(200);
+        check('the output is made taller from the keyboard, and put back by a double click', raised === asItComes + 24 && (await tall()) === asItComes, JSON.stringify({ asItComes, raised, back: await tall() }));
+        // As tall as it goes, and then the window gets shorter under it.
+        await host.evaluate(`document.querySelector('.iv-split').focus(); true`);
+        for (let times = 0; times < 30; times++) await press(host, 'ArrowUp', 'ArrowUp', 38);
+        await sleep(200);
+        const tallest = await tall();
+        const short = await sizes(1440, 520);
+        await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, host.sessionId);
+        await sleep(200);
+        await host.evaluate(`document.querySelector('.iv-split').focus(); true`);
+        await press(host, 'Enter', 'Enter', 13);
+        await sleep(200);
+        check('an output dragged tall still leaves the code some room when the window gets shorter, and Enter puts it back',
+            tallest > asItComes + 200 && short.tall >= 90 && (await tall()) === asItComes, JSON.stringify({ asItComes, tallest, short, back: await tall() }));
+        check('the button that runs the code shows the keys that do', /↵/.test(await host.evaluate(`__button('Run').dataset.keys ?? ''`)) && (await host.evaluate(`__button('Run').textContent`)) === 'Run');
+        await send('Emulation.clearDeviceMetricsOverride', {}, host.sessionId);
+    }
+
     // --- the interviewer ends the interview, and reopens it
     {
         const ended = (who) => who.evaluate(`document.querySelector('.iv-ended')?.textContent ?? null`);
@@ -954,15 +1063,31 @@ try {
         await settled();
         const left = await host.evaluate('__code()');
 
-        // Pressed twice, as a double click is: the second used to be refused
-        // for coming too soon, and the host told the interview had not ended.
+        // Asked first: pressed twice, as a double click is, the button ends nothing.
         await host.evaluate(`__button('End interview').click(); __button('End interview')?.click(); true`);
+        const asked = await host.until(`Boolean(document.querySelector('[role="alertdialog"]'))`, 'to be asked whether to end it', 3000).catch(() => false);
+        await sleep(300);
+        const onCancel = await host.evaluate(`document.activeElement?.textContent`);
+        await host.evaluate(`__button('Cancel').click()`);
+        await sleep(300);
+        check('ending it is asked about first, with the keyboard on the way out, and saying no ends nothing',
+            asked === true && onCancel === 'Cancel' && (await ended(host)) === null && (await ended(guest)) === null
+            && await host.evaluate(`!document.querySelector('[role="alertdialog"]') && document.activeElement?.textContent === 'End interview'`),
+            JSON.stringify({ asked, onCancel, ended: await ended(host) }));
+        // Said yes to twice: the second used to be refused for coming too
+        // soon, and the host told the interview had not ended.
+        await host.evaluate(`__button('End interview').click()`);
+        await host.until(`Boolean(__button('End it'))`, 'to be asked again', 3000).catch(() => false);
+        await host.evaluate(`__button('End it').click(); __button('End it')?.click(); true`);
         await guest.until(`Boolean(document.querySelector('.iv-ended'))`, 'the guest to be told it has ended', 5000).catch(() => false);
         await host.until(`Boolean(document.querySelector('.iv-ended'))`, 'the host to be told it has ended', 5000).catch(() => false);
         const [toHost, toGuest] = [await ended(host), await ended(guest)];
         check('both are told it has ended, each in words for them', Boolean(toHost?.startsWith('You ended this interview') && toGuest?.startsWith('The interviewer ended this interview') && !toGuest.includes('notes')), JSON.stringify({ toHost, toGuest }));
         await sleep(300);
         check('and the host, who pressed twice, is not told it failed', !(await host.evaluate(`document.body.textContent.includes('The interview was not')`)));
+        check('the question is gone and the keyboard is on what says it ended, not nowhere',
+            await host.evaluate(`!document.querySelector('[role="alertdialog"]') && document.activeElement === document.querySelector('.iv-ended')`),
+            await host.evaluate(`document.activeElement.tagName + '.' + document.activeElement.className`));
         check('nobody can type or change the language, the host cannot change the question, and the way back is the host’s alone',
             (await locked(host)) && (await locked(guest))
             && await host.evaluate(`(__button('Change question') || __button('Choose a question')).disabled && Boolean(__button('Reopen interview')) && !__button('End interview')`)
@@ -992,6 +1117,8 @@ try {
         const late = await person('late');
         await late.goto(await host.evaluate('location.href'));
         await late.until(`Boolean(document.querySelector('input[aria-label="Your name"]'))`, 'the way in', 20000);
+        const wayIn = await late.evaluate(`document.querySelector('.iv-gate').textContent`);
+        check('the way in says what is behind it, and that this one has ended', wayIn.includes('Nothing to install') && wayIn.includes('This interview has ended') && wayIn.includes('recorded'), wayIn);
         await late.evaluate(`__fill('input[aria-label="Your name"]', 'Lee'); __button('Join').click()`);
         const arrived = await late.until(`Boolean(document.querySelector('.iv-ended')) && __standing() === 'Connected'`, 'somebody arriving afterwards to be told', 20000).catch(() => false);
         check('somebody who arrives afterwards is told, is shown the code as it was left, and cannot type', arrived && (await locked(late)) && (await late.evaluate('__code()')) === left);

@@ -193,8 +193,17 @@ else.
   from this server rather than a CDN; the page downloads it once and hands it
   to the sandbox, because a frame with no origin gets no browser cache.
 - **Keyboard.** Tab indents in the editor; Escape and then Tab (or Shift-Tab)
-  moves out of it. An open dialog is the only thing on the page that can be
-  reached, and closing it puts the keyboard back where it was.
+  moves out of it. Ctrl or Cmd with Enter runs the code, which the Run button
+  says. An open dialog is the only thing on the page that can be reached, and
+  closing it puts the keyboard back where it was.
+- **Room for the code.** The editor is the last thing on the page to be
+  squeezed: the question, the notes and the AI review give up width before it
+  does, and where the three will not fit beside it the question is hidden,
+  with a button to bring it back. The line between the code and its output
+  can be dragged, or moved with the arrow keys. Somebody else's name is shown
+  over their cursor for a moment when they type or move it, and not all the
+  time over the line above; after that their picture in the sidebar, ringed
+  in the cursor's colour, says whose it is.
 - **Question.** The interviewer puts a question to the room: one of ten in
   `questions.js`, each with a JavaScript and a Python starter, or one typed in
   on the spot. Everybody sees it beside the editor. The candidate's browser is
@@ -222,7 +231,8 @@ else.
   in the room is told it is recorded, on the way in and for as long as they are
   there; the interviewer's own attention is not recorded. Only the
   interviewer's cookie can read a recording.
-- **Ending.** The interviewer ends the interview, and from then the code, the
+- **Ending.** The interviewer ends the interview, after being asked whether
+  they mean to, and from then the code, the
   language and the question are as they were left: everybody's editor is
   read-only and says why, and so is the editor of anybody who opens the link
   afterwards. It is the server that holds to it. An edit that was on its way
@@ -589,9 +599,11 @@ a chat or a feed to show, and no image. That tag needs the site's full
 address, and the page is a file built before anybody knows where it will be
 served.
 
-**The room is laid out for a laptop.** It opens on a phone and is cramped
-there. The first page and the page a candidate joins from are the ones checked
-at phone widths.
+**The room is laid out for a laptop.** On a tablet the sidebar becomes a strip
+along the top, and on a phone the question, the editor and the output are one
+column that scrolls. That is enough to read, run and make a small change from
+a phone, and nobody should be asked to do an interview on one: there is no
+keyboard for symbols, and the buttons in the strip are reached by sliding it.
 
 ## Related
 

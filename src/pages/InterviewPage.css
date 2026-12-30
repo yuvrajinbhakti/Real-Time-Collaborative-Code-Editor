@@ -154,6 +154,18 @@
     max-width: 88px;
 }
 
+.client-face {
+    display: inline-flex;
+    border-radius: 12px;
+}
+
+/* In the colour their cursor is drawn in, which is how a cursor is told to
+   be theirs once the name over it has gone. */
+.client-face.is-ringed {
+    outline: 2px solid var(--cursor);
+    outline-offset: 2px;
+}
+
 .iv-people .userName {
     margin-top: 6px;
     max-width: 100%;
@@ -224,19 +236,70 @@
     opacity: 0.75;
 }
 
+/* What cannot be taken back with the same click: ending the interview. */
+.iv-button.is-danger {
+    border-color: #ff9c8a;
+    background: transparent;
+    color: #ff9c8a;
+}
+
+.iv-button.is-danger:hover:not(:disabled) {
+    background: rgba(255, 156, 138, 0.14);
+}
+
+.iv-button.is-danger.is-filled {
+    background: #ff9c8a;
+    color: #10131a;
+    font-weight: 600;
+}
+
+.iv-button.is-danger.is-filled:hover:not(:disabled) {
+    background: #ff8672;
+}
+
+/* Set apart from the buttons that copy and download. */
+.iv-sideActions .iv-button.is-danger {
+    margin-top: 10px;
+}
+
+/* The keys that do what the button does, beside its name and not in it:
+   the name is what is read out, and what a test looks the button up by. */
+.iv-button[data-keys]::after {
+    content: attr(data-keys);
+    content: attr(data-keys) / '';
+    margin-left: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0.65;
+}
+
+/* The editor is what the room is for, so it is the last thing to be squeezed.
+   Each of these asks for a width and gives it up a thousandth as readily as
+   the panels beside it, which shrink to the least they can be read at before
+   the editor loses a column. They were fixed shares of the width, and with
+   the question and the notes open the editor had what was left: 420px. */
 .iv-main,
 .iv-work {
-    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
 }
 
+.iv-main {
+    flex: 1 1 840px;
+}
+
+.iv-work {
+    flex: 1 1 560px;
+}
+
+/* Wraps: with a panel open beside the room, the buttons at its end ran off it. */
 .iv-bar {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 8px 12px;
     background: #1c1e29;
     border-bottom: 1px solid #343746;
@@ -265,6 +328,7 @@
 .iv-barEnd {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
@@ -300,8 +364,8 @@
 }
 
 .iv-question {
-    flex: none;
-    width: min(380px, 38%);
+    flex: 0 1000 380px;
+    min-width: 240px;
     padding: 14px 16px;
     overflow-y: auto;
     background: #1c1e29;
@@ -617,8 +681,8 @@
 
 /* The interviewer's notes: beside the work, on the far side from the question. */
 .iv-notes {
-    flex: none;
-    width: min(340px, 34%);
+    flex: 0 1000 340px;
+    min-width: 280px;
     display: flex;
     flex-direction: column;
     background: #1c1e29;
@@ -936,15 +1000,58 @@ textarea.iv-input {
 .iv-editor .CodeMirror {
     height: 100%;
     min-height: 0;
-    padding-top: 8px;
     font-size: 15px;
     line-height: 1.5;
 }
 
-.iv-output {
+/* Room above the first line, inside what scrolls: the name over a cursor on
+   that line is drawn there, and outside it the name was cut off. */
+.iv-editor .CodeMirror-lines {
+    padding-top: 18px;
+}
+
+/* The line between the code and its output: see SplitHandle. Taller than it
+   looks, so that it can be caught, and over the edges of both. */
+.iv-split {
+    position: relative;
+    z-index: 7;
     flex: none;
-    height: 30vh;
-    min-height: 140px;
+    height: 9px;
+    margin: -4px 0;
+    cursor: row-resize;
+    touch-action: none;
+}
+
+.iv-split::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 3px;
+    height: 3px;
+    background: transparent;
+    transition: background 120ms ease;
+}
+
+.iv-split:hover::after,
+.iv-split:focus-visible::after {
+    background: #4aed88;
+}
+
+.iv-split:focus-visible {
+    outline: none;
+}
+
+/* Its height is the whole of it, border and all: that is what the line above
+   it is dragged to. */
+.iv-output {
+    box-sizing: border-box;
+    flex: none;
+    height: var(--iv-output, 30vh);
+    min-height: 72px;
+    /* A height it was dragged to is kept, and the window can get shorter
+       after: the code is always left this much. */
+    max-height: calc(100% - 120px);
     display: flex;
     flex-direction: column;
     background: #14161f;
@@ -1025,12 +1132,46 @@ textarea.iv-input {
     display: none;
 }
 
+.iv-gateBrand {
+    margin-bottom: 6px;
+}
+
+/* As wide as the box above it: at the width of its one word it read as a label. */
+.iv-gate .inputBox,
+.iv-gate .iv-gateGo {
+    box-sizing: border-box;
+}
+
+.iv-gate .iv-gateGo {
+    width: min(320px, 90vw);
+}
+
+.iv-gate p.iv-gateEnded {
+    opacity: 1;
+    color: #f1c75b;
+}
+
 .iv-gateNote {
     max-width: 340px;
     margin: 14px 0 0;
     font-size: 13px;
     line-height: 1.45;
     opacity: 0.75;
+}
+
+/* A question with two answers. */
+.iv-dialog.is-small {
+    width: min(460px, 100%);
+    height: auto;
+}
+
+.iv-dialog.is-small .iv-dialogNote {
+    line-height: 1.5;
+    opacity: 0.85;
+}
+
+.iv-dialog.is-small .iv-dialogFoot {
+    justify-content: flex-end;
 }
 
 /* Watching the recording back. */
@@ -1238,9 +1379,10 @@ textarea.iv-input {
     flex: none;
 }
 
-/* On a narrow screen the sidebar becomes a strip across the top rather than
-   disappearing: the invite link and the way out live nowhere else. */
-@media (max-width: 720px) {
+/* Where a sidebar would take a third of the width, it becomes a strip across
+   the top rather than disappearing: the invite link and the way out live
+   nowhere else. A tablet held upright is this wide, and so is half a laptop. */
+@media (max-width: 1000px) {
     .iv-room {
         flex-direction: column;
     }
@@ -1293,8 +1435,31 @@ textarea.iv-input {
     }
 
     .iv-people {
+        flex: none;
         flex-wrap: nowrap;
-        gap: 10px;
+        gap: 12px;
+    }
+
+    /* A face, a name and a badge in a line, not a column: stacked, three
+       people were a strip a fifth of a phone's height. The picture is sized
+       by its own attributes, so it is scaled and not resized. */
+    .iv-people .client {
+        flex-direction: row;
+        gap: 6px;
+        max-width: none;
+    }
+
+    .iv-people .client .sb-avatar {
+        zoom: 0.64;
+    }
+
+    .iv-people .userName,
+    .iv-people .iv-hostBadge {
+        margin-top: 0;
+    }
+
+    .iv-people .userName {
+        max-width: 96px;
     }
 
     .iv-sideActions {
@@ -1310,8 +1475,49 @@ textarea.iv-input {
         white-space: nowrap;
     }
 
+    .iv-sideActions .iv-button.is-danger {
+        margin-top: 0;
+    }
+
+    /* Beside the strip it was as wide as it liked; under it, as tall as is left. */
     .iv-main {
+        flex: 1 1 auto;
         min-height: 0;
+    }
+}
+
+/* A phone. Everything is one column and the page scrolls: fitted into the
+   height of the screen, the editor was left five lines under the question. */
+@media (max-width: 720px) {
+    .iv-room {
+        height: auto;
+        min-height: 100vh;
+        min-height: 100dvh;
+    }
+
+    /* Run stays in reach however far down the code is. */
+    .iv-bar {
+        position: sticky;
+        top: 0;
+        z-index: 8;
+    }
+
+    /* Still the select's name, and not on the screen. */
+    .iv-bar .iv-field span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .iv-button[data-keys]::after {
+        display: none;
+    }
+
+    .iv-barEnd {
+        margin-left: 0;
     }
 
     .iv-body {
@@ -1319,25 +1525,39 @@ textarea.iv-input {
     }
 
     .iv-question {
-        width: auto;
+        flex: none;
+        min-width: 0;
         max-height: 32vh;
         border-right: 0;
         border-bottom: 1px solid #343746;
     }
 
-    .iv-barEnd {
-        margin-left: 0;
+    .iv-work {
+        flex: none;
+    }
+
+    .iv-editor {
+        flex: none;
+        height: 56vh;
+        min-height: 260px;
+    }
+
+    .iv-split {
+        display: none;
+    }
+
+    .iv-output {
+        height: auto;
+        min-height: 120px;
+        max-height: 45vh;
     }
 
     .iv-notes {
-        width: auto;
-        max-height: 45vh;
+        flex: none;
+        min-width: 0;
+        max-height: 70vh;
         border-left: 0;
         border-top: 1px solid #343746;
-    }
-
-    .iv-bar {
-        flex-wrap: wrap;
     }
 
     .iv-dialogBody:not(.is-writing) {

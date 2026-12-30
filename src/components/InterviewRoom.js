@@ -10,7 +10,8 @@ import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
 import runState from '../run-state';
 import Client from './Client';
-import Editor from './Editor';
+import Editor, { colourFor } from './Editor';
+import EndConfirm from './EndConfirm';
 import KeepInterview from './KeepInterview';
 import ErrorBoundary from './ErrorBoundary';
 import Brand from './Brand';
@@ -20,6 +21,7 @@ import Playback from './Playback';
 import QuestionPanel from './QuestionPanel';
 import QuestionPicker from './QuestionPicker';
 import SimpleAIReview from './SimpleAIReview';
+import SplitHandle from './SplitHandle';
 
 const { LANGUAGES, starterFor } = languages;
 const { REMOTE_RUN_PATIENCE_MS } = runState;
@@ -41,6 +43,18 @@ const LINK_WORDS = {
     failed: 'Not connected',
     gone: 'No longer here',
 };
+
+/** The keys that run the code, as this machine's keyboard has them. */
+const RUN_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘↵' : 'Ctrl ↵';
+
+/**
+ * Whether the window is too narrow for the question, the notes and the review
+ * to all be open beside the editor. Where it is, the question gives way to
+ * the third of them: it is the one a button in the bar brings back. Not
+ * narrower than that again, where the review opens over the page and takes
+ * no room from it.
+ */
+const crowded = () => window.matchMedia('(min-width: 1101px) and (max-width: 1749px)').matches;
 
 /** When an interview was ended, as the page says it. */
 const whenOf = (endedAt) => new Date(endedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -85,6 +99,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const playbackToggleRef = useRef(null);
     const pickerToggleRef = useRef(null);
     const reviewToggleRef = useRef(null);
+    const [confirmingEnd, setConfirmingEnd] = useState(false);
+    const endToggleRef = useRef(null);
+    const endedNoticeRef = useRef(null);
+    // How tall the output has been dragged, or null while it is as it comes.
+    const [outputHeight, setOutputHeight] = useState(null);
+    const workRef = useRef(null);
     // The id of the connection this page is in the room on, once the server
     // has said it is. The editor waits for it before asking for the text.
     const [joinedAs, setJoinedAs] = useState(null);
@@ -150,6 +170,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         notesToggleRef.current?.focus();
     }, []);
     const closePlayback = useCallback(() => setWatching(false), []);
+    const closeEndConfirm = useCallback(() => setConfirmingEnd(false), []);
     // The server refused an edit because the interview has ended, and that
     // can arrive before the message that says when.
     const refusedAsEnded = useCallback(() => setEndedAt((known) => known ?? Date.now()), []);
@@ -288,6 +309,18 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const standing = gone ? 'gone' : stranded ? 'failed' : link;
     const ended = endedAt !== null;
 
+    // However it ended, the question about ending it is over. And the button
+    // that asked it has gone, which leaves the keyboard nowhere: it is put on
+    // what says the interview ended.
+    const wasEnded = useRef(ended);
+    useEffect(() => {
+        if (ended === wasEnded.current) return;
+        wasEnded.current = ended;
+        if (!ended) return;
+        setConfirmingEnd(false);
+        if (document.activeElement === document.body) endedNoticeRef.current?.focus();
+    }, [ended]);
+
     useEffect(() => {
         if (!isHost) return undefined;
         const timer = setInterval(() => {
@@ -417,6 +450,9 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             toast.error('No code to review');
             return;
         }
+        // Only on opening it: asked for again with it open, the question may
+        // have been brought back on purpose.
+        if (!showReview && notesShown && crowded()) setQuestionShown(false);
         setShowReview(true);
         setReviewsAsked((count) => count + 1);
     };
@@ -435,7 +471,13 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 <h3 className="iv-sideHeading">In the room</h3>
                 <div className="iv-people">
                     {clients.map((client) => (
-                        <Client key={client.socketId} username={client.username} isHost={client.role === 'host'} />
+                        <Client
+                            key={client.socketId}
+                            username={client.username}
+                            isHost={client.role === 'host'}
+                            // Nobody is shown a cursor of their own.
+                            colour={client.socketId === joinedAs ? null : colourFor(client.socketId)}
+                        />
                     ))}
                 </div>
                 {/* Said to everybody, always: nobody is recorded without being told. */}
@@ -476,7 +518,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     {/* Shown by role, enforced by the server, like the question.
                         Once ended, the way back is in the notice that says so. */}
                     {isHost && !ended && (
-                        <button className="iv-button" onClick={() => endInterview(true)} disabled={standing !== 'live' || ending}>
+                        <button
+                            ref={endToggleRef}
+                            className="iv-button is-danger"
+                            onClick={() => setConfirmingEnd(true)}
+                            disabled={standing !== 'live' || ending}
+                        >
                             End interview
                         </button>
                     )}
@@ -508,6 +555,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         onClick={handleRun}
                         disabled={!runnable || runs.mine}
                         title={runnable ? 'Run (Ctrl/Cmd + Enter)' : `${LANGUAGES[language].label} cannot be run here yet`}
+                        aria-keyshortcuts="Control+Enter Meta+Enter"
+                        data-keys={runnable && !runs.mine ? RUN_KEYS : undefined}
                     >
                         {runs.mine ? 'Running…' : 'Run'}
                     </button>
@@ -539,7 +588,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 className="iv-button"
                                 aria-expanded={notesShown}
                                 aria-controls={NOTES_PANEL_ID}
-                                onClick={() => setNotesShown((shown) => !shown)}
+                                onClick={() => {
+                                    if (!notesShown && showReview && crowded()) setQuestionShown(false);
+                                    setNotesShown(!notesShown);
+                                }}
                             >
                                 Notes
                             </button>
@@ -574,7 +626,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     </div>
                 )}
                 {ended && standing !== 'gone' && (
-                    <div className="iv-notice iv-ended" role="status">
+                    <div ref={endedNoticeRef} className="iv-notice iv-ended" role="status" tabIndex={-1}>
                         <p>
                             {isHost ? 'You ended this interview' : 'The interviewer ended this interview'} on{' '}
                             {whenOf(endedAt)}. The code, the language and the question can no longer be changed.
@@ -613,7 +665,11 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     {question && questionShown && (
                         <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
                     )}
-                    <div className="iv-work">
+                    <div
+                        ref={workRef}
+                        className="iv-work"
+                        style={outputHeight === null ? undefined : { '--iv-output': `${outputHeight}px` }}
+                    >
                         <div className="iv-editor">
                             <Editor
                                 socket={socket}
@@ -631,6 +687,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 onCodeChange={handleCodeChange}
                             />
                         </div>
+                        <SplitHandle boxRef={workRef} height={outputHeight} onResize={setOutputHeight} />
                         <OutputPanel run={run} running={running} language={language} />
                     </div>
                     {/* Not in a guest's page at all, shown or hidden. */}
@@ -654,6 +711,18 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     onChoose={chooseQuestion}
                     onClose={closePicker}
                     returnFocusTo={pickerToggleRef}
+                />
+            )}
+
+            {confirmingEnd && !ended && (
+                <EndConfirm
+                    able={standing === 'live'}
+                    onEnd={() => {
+                        setConfirmingEnd(false);
+                        endInterview(true);
+                    }}
+                    onClose={closeEndConfirm}
+                    returnFocusTo={endToggleRef}
                 />
             )}
 

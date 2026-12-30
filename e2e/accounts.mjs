@@ -125,6 +125,12 @@ try {
 
     const desk = await person('desk');
     const phone = await person('phone');
+    // The size the room is laid out for. In the narrow window a browser with
+    // no screen opens, the sidebar is a strip that leaves out the sentences
+    // these checks read, such as which account an interview would be kept on.
+    for (const who of [desk, phone]) {
+        await browser.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, who.sessionId);
+    }
 
     // --- asking for a link
     await desk.goto(`${BASE}/`);

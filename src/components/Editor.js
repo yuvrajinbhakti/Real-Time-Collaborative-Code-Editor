@@ -60,11 +60,20 @@ const WAY_OUT_HINT_MS = 5000;
 const PASTE_REPORT_MS = 500;
 
 /** Stable per-user colour, so somebody's cursor is the same colour for everyone. */
-function colourFor(id) {
+export function colourFor(id) {
     let hash = 0;
     for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
     return `hsl(${Math.abs(hash) % 360} 85% 62%)`;
 }
+
+/** How long somebody's name stays over their cursor after they last did something. */
+const NAME_SHOWN_MS = 2500;
+
+/**
+ * How long after an edit a report of somebody else's cursor is taken to be
+ * that edit pushing it along, and not them moving it.
+ */
+const EDIT_ECHO_MS = 1000;
 
 /** How long the server is given to answer a request for the room's text. */
 const ANSWER_PATIENCE_MS = 8000;
@@ -209,7 +218,16 @@ const Editor = ({
             };
         }
 
+        // The editor draws the lines its box had room for when it last
+        // looked, and looks again only when the window changes size. Its box
+        // changes without that: a panel opens beside it, or the output under
+        // it is dragged taller.
+        const box = editorRef.current.getWrapperElement();
+        const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => editorRef.current?.refresh()) : null;
+        resized?.observe(box);
+
         return () => {
+            resized?.disconnect();
             if (apiRef) apiRef.current = null;
             if (editorRef.current) {
                 editorRef.current.toTextArea();
@@ -320,11 +338,36 @@ const Editor = ({
             cm.setOption('readOnly', true);
         };
 
-        const drawCursors = (peers) => {
+        // When each person last did something: typed, or moved their cursor.
+        // Their name is shown over it for a moment after that and then gets
+        // out of the way: left there, it sat on the line above for as long
+        // as they were on a line.
+        const heardAt = new Map();
+        // When the text last changed and whose edit it was, null for one made
+        // on this page. Text typed in front of somebody pushes their cursor
+        // along and their browser reports where it now is, which is not them
+        // doing anything. Where it lands cannot tell the two apart: typed at
+        // the very place somebody's cursor is, it stays put here and moves
+        // there.
+        let editedAt = 0;
+        let editedBy = null;
+        // Taking each name away again. By a timer and not by an animation in
+        // the stylesheet: the editor puts a cursor's element back in the
+        // page whenever it draws that line again, which starts an animation
+        // over, and the name came back with every key pressed on its line.
+        let nameTimers = [];
+        const clearCursors = () => {
             for (const marker of markersRef.current) marker.clear();
             markersRef.current = [];
+            for (const waiting of nameTimers) clearTimeout(waiting);
+            nameTimers = [];
+        };
+
+        const drawCursors = (peers) => {
+            clearCursors();
 
             const text = cm.getValue();
+            const now = Date.now();
             for (const peer of peers) {
                 const at = cm.posFromIndex(codeUnitsFrom(text, peer.selection.head));
                 const element = document.createElement('span');
@@ -335,6 +378,15 @@ const Editor = ({
                     label.className = 'remote-cursor-label';
                     label.style.background = colourFor(peer.id);
                     label.textContent = peer.meta.username;
+                    element.title = peer.meta.username;
+                    const since = now - (heardAt.get(peer.id) ?? 0);
+                    if (since < NAME_SHOWN_MS) {
+                        // Every cursor is drawn again when any one of them
+                        // moves, so each is shown for what is left of its
+                        // time and not for the whole of it again.
+                        label.classList.add('is-fresh');
+                        nameTimers.push(setTimeout(() => label.classList.remove('is-fresh'), NAME_SHOWN_MS - since));
+                    }
                     element.appendChild(label);
                 }
                 markersRef.current.push(cm.setBookmark(at, { widget: element }));
@@ -343,7 +395,11 @@ const Editor = ({
 
         const showCursors = (cursors) => {
             presence.clear();
+            heardAt.clear();
+            const now = Date.now();
             for (const { socketId, selection, revision, username } of cursors ?? []) {
+                // On arriving, so that who is where is said once.
+                heardAt.set(socketId, now);
                 presence.see(socketId, selection, { revision, meta: { username } });
             }
         };
@@ -415,8 +471,7 @@ const Editor = ({
             // Last on, first off: each puts back what it found on the client.
             for (const detach of detachers.reverse()) detach();
             detachers = [];
-            for (const marker of markersRef.current) marker.clear();
-            markersRef.current = [];
+            clearCursors();
             client = null;
             presence = null;
             history = null;
@@ -519,16 +574,27 @@ const Editor = ({
         // was sent before the answer was worked out, so the answer has it.
         const onServerMessage = (message) => {
             if (!live) return;
+            if (message?.type === 'op' && typeof message.author === 'string') {
+                editedAt = Date.now();
+                editedBy = message.author;
+                heardAt.set(message.author, editedAt);
+            }
             client.receive(message);
             // An acknowledgement may be what a report of the cursor was waiting for.
             carets?.say();
         };
 
         const onCursor = ({ socketId, selection, revision, username }) => {
+            const now = Date.now();
+            const pushed = now - editedAt < EDIT_ECHO_MS && editedBy !== socketId;
+            if (!pushed) heardAt.set(socketId, now);
             presence?.see(socketId, selection, { revision, meta: { username } });
         };
 
-        const onDisconnected = ({ socketId }) => presence?.forget(socketId);
+        const onDisconnected = ({ socketId }) => {
+            heardAt.delete(socketId);
+            presence?.forget(socketId);
+        };
 
         const onOtError = ({ reason, code }) => {
             console.error('[ot] refused:', reason);
@@ -642,6 +708,10 @@ const Editor = ({
             changed();
             for (const change of changes) {
                 if (change.origin === 'paste') pasted += change.text.join('\n').length;
+                if (change.origin !== 'setValue' && change.origin !== REMOTE_ORIGIN) {
+                    editedAt = Date.now();
+                    editedBy = null;
+                }
             }
             if (pasted > 0 && pasteTimer === null) pasteTimer = setTimeout(reportPaste, PASTE_REPORT_MS);
         };

@@ -120,18 +120,17 @@
     padding-top: 20px;
 }
 
-/* Beside the room, and never more than two fifths of it: at a fixed 450px,
-   with a question and the notes open, the editor was left about 170px. */
+/* Beside the room, and giving way before the room does: see `.iv-main`. */
 .aiResultsWrap {
-    flex: none;
-    width: min(450px, 40%);
+    flex: 0 1000 450px;
+    min-width: 320px;
     background: #1c1e29;
     border-left: 1px solid #343746;
     overflow-y: auto;
 }
 
 /* Where there is no room beside, over the room instead. */
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
     .aiResultsWrap {
         position: fixed;
         top: 0;

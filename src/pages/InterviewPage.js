@@ -2,6 +2,7 @@ import './InterviewPage.css';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { fetchInterview } from '../api';
+import Brand from '../components/Brand';
 import { MAX_NAME, rememberedName, rememberName } from '../session';
 
 /*
@@ -126,7 +127,12 @@ const InterviewPage = () => {
         };
         return (
             <form className="iv-gate" onSubmit={enter}>
+                <Brand className="iv-gateBrand" />
                 <h2>Join the interview</h2>
+                {interview.role !== 'host' && (
+                    <p>You and your interviewer write code in one shared editor. Nothing to install, and no account.</p>
+                )}
+                {interview.endedAt && <p className="iv-gateEnded">This interview has ended. Its code is still there to read.</p>}
                 <input
                     className="inputBox"
                     placeholder="Your name"
@@ -136,7 +142,7 @@ const InterviewPage = () => {
                     onChange={(event) => setDraft(event.target.value)}
                     autoFocus
                 />
-                <button type="submit" className="btn createBtn" disabled={!draft.trim()}>
+                <button type="submit" className="btn createBtn iv-gateGo" disabled={!draft.trim()}>
                     Join
                 </button>
                 {interview.role !== 'host' && (
