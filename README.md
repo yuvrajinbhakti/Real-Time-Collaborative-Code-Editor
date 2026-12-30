@@ -1,5 +1,7 @@
 # Real-Time Collaborative Code Editor
 
+[![CI](https://github.com/yuvrajinbhakti/Real-Time-Collaborative-Code-Editor/actions/workflows/ci.yml/badge.svg)](https://github.com/yuvrajinbhakti/Real-Time-Collaborative-Code-Editor/actions/workflows/ci.yml)
+
 A coding interview room: one link, a shared editor, code that runs, and a
 recording for the interviewer. Underneath it is several people editing one
 document at once, over WebSockets, with the merge logic backed by a property
@@ -10,6 +12,56 @@ name, create an interview, open its link in a second tab, and type in the same
 line. The demo is on Render's free plan, which sleeps, so the first request
 after a quiet spell can take about a minute to wake; [Keeping it
 awake](#keeping-it-awake) says what stops that.
+
+![The room as the interviewer sees it: a question beside the editor, the candidate's cursor in the code, and the output of a run underneath](docs/room.png)
+
+## What is in it
+
+- **[One link, no accounts.](#interview-rooms)** The interviewer creates a
+  room and sends its address. The candidate joins with a name.
+- **[One editor for both.](#how-it-works-now)** Edits are merged by
+  Operational Transform, with the merge tested for convergence. Your cursor,
+  scroll position and undo history survive the other person typing.
+- **[Code that runs.](#interview-rooms)** JavaScript and Python run in the
+  browser, in a sandbox with no network, and everybody sees the output.
+- **[A question to set.](#interview-rooms)** Ten in the bank with starter
+  code, or one written on the spot.
+- **[Notes only the interviewer sees.](#interview-rooms)** Free text, a
+  scorecard and a verdict, encrypted where they are kept.
+- **[Playback.](#interview-rooms)** Every edit in order, with pastes and time
+  away from the page pointed out.
+- **[An AI second reading](#ai-code-review)**, if the server has a key: a
+  review of the room's code, scored in four parts.
+- **[Accounts](#accounts)**, if the server has a database: sign in by an
+  emailed link, and interviews are kept.
+
+[What this does not do](#what-this-does-not-do) is written down as plainly,
+and is meant to be read with this list.
+
+## Try it locally
+
+```bash
+git clone https://github.com/yuvrajinbhakti/Real-Time-Collaborative-Code-Editor.git
+cd Real-Time-Collaborative-Code-Editor
+npm install
+npm start          # builds the page, then serves it on http://localhost:5000
+```
+
+It needs Node 22 and nothing else. Redis, Postgres and an AI key each switch
+something on; [Running it](#running-it) says what.
+
+## Contents
+
+- [The part worth reading](#the-part-worth-reading): the 16.2% of concurrent edits that came back different
+- [How it works now](#how-it-works-now), with [dropped connections](#when-the-connection-drops) and [a check to run yourself](#verify-it-yourself)
+- [Interview rooms](#interview-rooms)
+- [Tests](#tests)
+- [AI code review](#ai-code-review)
+- [Metrics](#metrics)
+- [Running it](#running-it): settings, Docker and [keeping it awake](#keeping-it-awake)
+- [Accounts](#accounts)
+- [Stack](#stack)
+- [What this does not do](#what-this-does-not-do)
 
 ---
 
@@ -147,7 +199,6 @@ else.
   sent the question that was chosen, never the list and never its topic, which
   tends to name the approach; and the server decides who may choose from the
   cookie, not from anything the page says.
-
 - **Notes.** The interviewer has a panel the candidate's page does not contain:
   free text, a 1 to 4 rating on four criteria, and a verdict, saved as they are
   typed and copied out as plain text when the interview is over. They travel
@@ -169,6 +220,8 @@ else.
   in the room is told it is recorded, on the way in and for as long as they are
   there; the interviewer's own attention is not recorded. Only the
   interviewer's cookie can read a recording.
+
+## Tests
 
 ```bash
 npm run test:server    # roles, language, questions, notes, recording, reviews, limits and run relay, against a real socket server;
@@ -228,8 +281,9 @@ A provider that says it is in trouble is asked once more after a second. If
 it is still not answering, is out of allowance or is slow, Gemini's second
 model (`GEMINI_FALLBACK_MODEL`, `gemini-3.5-flash-lite` unless set; `off` for
 none) is asked instead. A reply that cannot be read as a review is asked for
-once more of the same model, at once, and the second model is asked only if that asking does not answer. All of it happens inside the 45 seconds a review is
-given, the first model has 20 of them for both askings while there is a
+once more of the same model, at once, and the second model is asked only if
+that asking does not answer. All of it happens inside the 45 seconds a review
+is given, the first model has 20 of them for both askings while there is a
 second, and each call after the first comes out of `AI_REVIEW_DAILY_LIMIT`
 like the first.
 
@@ -247,8 +301,8 @@ that nothing has been written yet.
 
 When there is no review the interviewer is told which kind of failure it was:
 too many asked for, not set up, the provider out of allowance or in trouble
-itself (503), the provider refusing (502, with its reason in the server's log), a reply that
-could not be read, or one that took too long. A reply that is not a review is
+itself (503), the provider refusing (502, with its reason in the server's
+log), a reply that could not be read, or one that took too long. A reply that is not a review is
 never shown as one.
 
 ## Metrics
@@ -283,10 +337,8 @@ curl -H "Authorization: Bearer $METRICS_TOKEN" https://real-time-code-editor-cod
 
 ## Running it
 
-```bash
-npm install
-npm start          # builds the client, then serves on :5000
-```
+`npm install` and `npm start` are all it needs, as in [Try it
+locally](#try-it-locally). What follows is what can be switched on.
 
 Redis is optional. Without it an interview and its code last until the server
 restarts, and on a host that sleeps when idle that is not long. With it, a room
@@ -399,9 +451,9 @@ changed, and an account 730 days after it was last signed in to, by the server
 itself: half a minute after it starts, and every hour after that. The first
 is there because a host that restarts the server on every deploy, or after
 every idle spell, might never have it running for a whole hour, and then
-nothing would be deleted for being old. An owner can delete an interview, or the account with
-everything on it, from *Your interviews*, and whoever is in a deleted
-interview at the time is put out of it. Deleting removes the rows; it does
+nothing would be deleted for being old. An owner can delete an interview, or
+the account with everything on it, from *Your interviews*, and whoever is in a
+deleted interview at the time is put out of it. Deleting removes the rows; it does
 not scrub the database's own backups or write-ahead log, which age out on the
 provider's schedule. An account keeps at most 500 interviews.
 
@@ -462,17 +514,17 @@ until the next restart without it, but the notes on it can be read only by the
 browser that created the interview, and only while it is still the
 interviewer: an open interview page keeps that alive, and an hour after the
 last one closes it is gone for good. Copy the summary out before you close
-the tab, or sign in and keep the interview. What you type in the notes box is shown as you type
-it; the panel starts closed and hides with one click, which is the protection
-there is against a shared screen.
+the tab, or sign in and keep the interview. What you type in the notes box is
+shown as you type it; the panel starts closed and hides with one click, which
+is the protection there is against a shared screen.
 
 **A recording is in memory unless the interview is kept, and a paste report
 is a browser's word.** The recording of a kept interview is written to the
 database, encrypted, whenever somebody leaves and once a minute in between,
 so a process that dies mid-interview loses at most that minute. For any other
-interview it is not written to Redis, to disk or to a log. So a restart loses it, which on a host that sleeps when idle
-means soon after everybody has gone; an interviewer's open page is what keeps
-it. It is dropped an hour after the interviewer was last seen, since nobody
+interview it is not written to Redis, to disk or to a log. So a restart loses
+it, which on a host that sleeps when idle means soon after everybody has gone;
+an interviewer's open page is what keeps it. It is dropped an hour after the interviewer was last seen, since nobody
 else could read it, and it stops, and says so, at about three megabytes for
 one interview. The server holds 64 MB of recordings in all, and past that the
 one used longest ago is dropped, which its interviewer is told. Without Redis

@@ -43,6 +43,8 @@ render.yaml
 Dockerfile*
 .dockerignore
 *.md
+# The README's pictures
+docs
 
 # Tests and harnesses. The image runs the server; these run against one.
 **/*.test.js
