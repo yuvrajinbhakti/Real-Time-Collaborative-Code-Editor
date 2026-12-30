@@ -96,6 +96,11 @@ const MIGRATIONS = [
   CREATE INDEX interviews_by_owner ON interviews (owner_id, created_at DESC);
   CREATE INDEX interviews_by_age ON interviews (touched_at);
   `,
+  `
+  -- When its host ended it, or null; see interviews.js. Not about anybody,
+  -- so kept as it is.
+  ALTER TABLE interviews ADD COLUMN ended_at timestamptz;
+  `,
 ];
 
 let pool = null;

@@ -946,6 +946,70 @@ try {
         network.close();
     }
 
+    // --- the interviewer ends the interview, and reopens it
+    {
+        const ended = (who) => who.evaluate(`document.querySelector('.iv-ended')?.textContent ?? null`);
+        const locked = (who) => who.evaluate(`__readOnly() === true && document.querySelector('.iv-field select').disabled`);
+        check('only the host is offered to end it', await host.evaluate(`Boolean(__button('End interview'))`) && !(await guest.evaluate(`Boolean(__button('End interview') || __button('Reopen interview'))`)));
+        await settled();
+        const left = await host.evaluate('__code()');
+
+        // Pressed twice, as a double click is: the second used to be refused
+        // for coming too soon, and the host told the interview had not ended.
+        await host.evaluate(`__button('End interview').click(); __button('End interview')?.click(); true`);
+        await guest.until(`Boolean(document.querySelector('.iv-ended'))`, 'the guest to be told it has ended', 5000).catch(() => false);
+        await host.until(`Boolean(document.querySelector('.iv-ended'))`, 'the host to be told it has ended', 5000).catch(() => false);
+        const [toHost, toGuest] = [await ended(host), await ended(guest)];
+        check('both are told it has ended, each in words for them', Boolean(toHost?.startsWith('You ended this interview') && toGuest?.startsWith('The interviewer ended this interview') && !toGuest.includes('notes')), JSON.stringify({ toHost, toGuest }));
+        await sleep(300);
+        check('and the host, who pressed twice, is not told it failed', !(await host.evaluate(`document.body.textContent.includes('The interview was not')`)));
+        check('nobody can type or change the language, the host cannot change the question, and the way back is the host’s alone',
+            (await locked(host)) && (await locked(guest))
+            && await host.evaluate(`(__button('Change question') || __button('Choose a question')).disabled && Boolean(__button('Reopen interview')) && !__button('End interview')`)
+            && !(await guest.evaluate(`Boolean(__button('Reopen interview'))`)));
+
+        await focusEditor(guest);
+        await typeKeys(guest, 'TOO-LATE ');
+        await focusEditor(host);
+        await typeKeys(host, 'TIDYING ');
+        await sleep(400);
+        check('keys pressed after the end change nothing, for either of them', (await guest.evaluate('__code()')) === left && (await host.evaluate('__code()')) === left);
+
+        // Put in without the keyboard's leave, as an edit already on its way
+        // when the interview ended is: the server is what refuses it.
+        await guest.evaluate(`document.querySelector('.CodeMirror').CodeMirror.replaceRange('SNEAKED ', { line: 0, ch: 0 }, { line: 0, ch: 0 }, '+input'); true`);
+        const offered = await guest.until(`[...document.querySelectorAll('.iv-notice')].some((notice) => notice.textContent.includes('The interview ended before'))`, 'the guest to be handed back what they typed', 8000).catch(() => false);
+        await guest.until(`__standing() === 'Connected' && __count('SNEAKED ') === 0`, 'the guest to hold the room’s code again', 8000).catch(() => false);
+        check('an edit the server refuses is taken out again, and whoever made it is handed their version and cannot put it back',
+            offered && (await host.evaluate('__code()')) === left && (await guest.evaluate('__code()')) === left
+            && (await guest.evaluate(`__button('Put my version back').disabled`)) && (await locked(guest)),
+            JSON.stringify({ offered, host: (await host.evaluate('__code()')).slice(0, 20), guest: (await guest.evaluate('__code()')).slice(0, 20) }));
+        await guest.evaluate(`__button('Dismiss').click()`);
+
+        const ran = await run(guest, 60000).catch((error) => ({ status: String(error) }));
+        check('the code as it was left can still be run', ran.status.includes('run by Arjun'), ran.status);
+
+        const late = await person('late');
+        await late.goto(await host.evaluate('location.href'));
+        await late.until(`Boolean(document.querySelector('input[aria-label="Your name"]'))`, 'the way in', 20000);
+        await late.evaluate(`__fill('input[aria-label="Your name"]', 'Lee'); __button('Join').click()`);
+        const arrived = await late.until(`Boolean(document.querySelector('.iv-ended')) && __standing() === 'Connected'`, 'somebody arriving afterwards to be told', 20000).catch(() => false);
+        check('somebody who arrives afterwards is told, is shown the code as it was left, and cannot type', arrived && (await locked(late)) && (await late.evaluate('__code()')) === left);
+        await late.evaluate(`__button('Leave').click()`);
+        await host.until(`!document.querySelector('.iv-people').textContent.includes('Lee')`, 'lee gone', 4000).catch(() => false);
+
+        await host.evaluate(`__button('Reopen interview').click()`);
+        await guest.until(`!document.querySelector('.iv-ended') && __readOnly() === false`, 'the guest to be told it is open again', 5000).catch(() => false);
+        // By the one whose edit was refused, who has taken the room's text
+        // again since: what they typed next used to be dropped as sent twice.
+        await focusEditor(guest);
+        await typeKeys(guest, 'REOPENED ');
+        check('reopened, it is typed in again by everybody and can be ended again',
+            (await settled()) && (await host.evaluate(`__count('REOPENED ')`)) === 1 && (await ended(host)) === null && (await ended(guest)) === null
+            && await host.evaluate(`Boolean(__button('End interview')) && !document.querySelector('.iv-field select').disabled && __readOnly() === false`),
+            JSON.stringify({ host: (await host.evaluate('__code()')).slice(0, 20), ended: await ended(host) }));
+    }
+
     // --- guest leaves
     await guest.evaluate(`__button('Leave').click()`);
     check('host sees the guest leave', await host.until(`!document.querySelector('.iv-people').textContent.includes('Arjun')`, 'guest gone', 4000).catch(() => false));
@@ -960,7 +1024,7 @@ try {
         server = await startServer();
 
         const told = await host.until(`document.querySelector('.iv-notice.is-serious')?.textContent.includes('no longer on the server')`, 'the notice', 30000).catch(() => false);
-        check('and, when it is back without the interview, says that instead of carrying on', told && (await host.evaluate('__standing()')) === 'Ended', await host.evaluate('__standing()'));
+        check('and, when it is back without the interview, says that instead of carrying on', told && (await host.evaluate('__standing()')) === 'No longer here', await host.evaluate('__standing()'));
         await focusEditor(host);
         await typeKeys(host, 'TOO-LATE ');
         check('the code it had is still there to copy, and cannot be typed into', (await host.evaluate('__code()')) === held && (await host.evaluate('__readOnly()')) === true && (await host.evaluate(`Boolean(__button('Copy the code'))`)));

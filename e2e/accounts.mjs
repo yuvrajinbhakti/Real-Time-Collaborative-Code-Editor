@@ -224,7 +224,7 @@ try {
     await pressButton(desk, 'Delete for good?');
     check('an interview is deleted by its owner, after being asked twice', await says(desk, 'None yet'), await text(desk));
     check('and its link opens nothing', (await fetch(`${BASE}/api/interviews/${laterId}`)).status === 404);
-    check('whoever was in it is put out, and their page says it has ended', await phone.until(`__standing() === 'Ended'`, 'the guest told', 20000).catch(() => false), await phone.evaluate('__standing()'));
+    check('whoever was in it is put out, and their page says it is no longer here', await phone.until(`__standing() === 'No longer here'`, 'the guest told', 20000).catch(() => false), await phone.evaluate('__standing()'));
 
     await pressButton(desk, 'Delete my account');
     await pressButton(desk, 'Delete the account and every interview on it, for good?');

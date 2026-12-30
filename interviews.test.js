@@ -31,7 +31,7 @@ test('a new interview has an unguessable id, a host secret, and the default lang
   assert.notEqual(a.roomId, b.roomId);
   assert.ok(a.hostSecret.length >= 43, 'fewer than 256 bits of secret');
   assert.notEqual(a.hostSecret, b.hostSecret);
-  assert.deepEqual(await interviews.find(a.roomId), { roomId: a.roomId, language: 'javascript' });
+  assert.deepEqual(await interviews.find(a.roomId), { roomId: a.roomId, language: 'javascript', endedAt: null });
 });
 
 test('a room nobody created is not an interview', async () => {
@@ -109,7 +109,7 @@ test('with a store, a restarted process finds the interview, its language and it
 
   const after = fresh();
   after.use(store);
-  assert.deepEqual(await after.find(roomId), { roomId, language: 'python' });
+  assert.deepEqual(await after.find(roomId), { roomId, language: 'python', endedAt: null });
   assert.equal(await after.isHost(roomId, hostSecret), true);
 });
 
@@ -131,7 +131,7 @@ test('an interview that cannot be looked up is not called missing, and is found 
   assert.equal(store.reads - readsBefore, 1);
 
   store.down = false;
-  assert.deepEqual(await after.find(roomId), { roomId, language: 'javascript' });
+  assert.deepEqual(await after.find(roomId), { roomId, language: 'javascript', endedAt: null });
   assert.equal(await after.isHost(roomId, hostSecret), true);
 });
 
@@ -168,6 +168,76 @@ test('an interview can be put a question from the bank, one of its own, or none'
 
   assert.deepEqual(await interviews.setQuestion(roomId, null), { question: null });
   assert.equal(await interviews.questionOf(roomId), null);
+});
+
+test('an interview can be ended and reopened, and while it is ended its language and question are as they were left', async () => {
+  const interviews = fresh();
+  const { roomId } = await interviews.create();
+  await interviews.setLanguage(roomId, 'python');
+  await interviews.setQuestion(roomId, { id: 'pair-sum' });
+  assert.equal(interviews.endedAt(roomId), null);
+
+  assert.deepEqual(await interviews.setEnded(roomId, true, 5000), { endedAt: 5000, changed: true, language: 'python' });
+  assert.equal(interviews.endedAt(roomId), 5000);
+  assert.equal((await interviews.find(roomId)).endedAt, 5000);
+  // Ending it again is not ending it later.
+  assert.deepEqual(await interviews.setEnded(roomId, true, 9000), { endedAt: 5000, changed: false, language: 'python' });
+
+  assert.equal(await interviews.setLanguage(roomId, 'go'), false);
+  assert.equal(await interviews.setQuestion(roomId, { id: 'lru-cache' }), null);
+  assert.equal(await interviews.setQuestion(roomId, null), null);
+  assert.equal(await interviews.languageOf(roomId), 'python');
+  assert.equal((await interviews.questionOf(roomId)).id, 'pair-sum');
+
+  assert.deepEqual(await interviews.setEnded(roomId, false, 9000), { endedAt: null, changed: true, language: 'python' });
+  assert.deepEqual(await interviews.setEnded(roomId, false, 9500), { endedAt: null, changed: false, language: 'python' });
+  assert.equal(interviews.endedAt(roomId), null);
+  assert.equal(await interviews.setLanguage(roomId, 'go'), true);
+  assert.equal((await interviews.setQuestion(roomId, { id: 'lru-cache' })).question.id, 'lru-cache');
+});
+
+test('ending is a yes or a no, for an interview somebody created', async () => {
+  const interviews = fresh();
+  const { roomId } = await interviews.create();
+
+  for (const junk of [undefined, null, 1, 0, 'true', 'yes', {}, []]) {
+    assert.equal(await interviews.setEnded(roomId, junk), null, `took ${JSON.stringify(junk)} for an answer`);
+  }
+  assert.equal(interviews.endedAt(roomId), null);
+  assert.equal(await interviews.setEnded('3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e', true), null);
+  assert.equal(interviews.endedAt('3e0d9c1e-5d0b-4c53-9d3b-0f3a1c2b4d5e'), null);
+  assert.equal(interviews.endedAt(undefined), null);
+});
+
+test('with a store, a restarted process finds that an interview had ended, and distrusts a time that is not one', async () => {
+  const store = fakeStore();
+  const before = fresh();
+  before.use(store);
+  const { roomId, hostSecret } = await before.create();
+  await before.setEnded(roomId, true, 1234567);
+
+  const after = fresh();
+  after.use(store);
+  // Not known until it has been asked about, which joining a room does.
+  assert.equal(after.endedAt(roomId), null);
+  assert.equal((await after.find(roomId)).endedAt, 1234567);
+  assert.equal(after.endedAt(roomId), 1234567);
+  assert.equal(await after.setLanguage(roomId, 'python'), false);
+  assert.equal(await after.isHost(roomId, hostSecret), true);
+
+  await after.setEnded(roomId, false);
+  const reopened = fresh();
+  reopened.use(store);
+  assert.equal((await reopened.find(roomId)).endedAt, null);
+
+  const key = `interview:${roomId}`;
+  const record = JSON.stringify({ ...JSON.parse(await store.read(key)), endedAt: 'when' });
+  for (const junk of ['"yesterday"', 'true', '-5', '1.5', '{}', '1e400']) {
+    await store.setWithExpiration(key, record.replace('"when"', junk), 60);
+    const distrusting = fresh();
+    distrusting.use(store);
+    assert.equal((await distrusting.find(roomId)).endedAt, null, `trusted ${junk}`);
+  }
 });
 
 test('a room nobody created cannot be put a question', async () => {

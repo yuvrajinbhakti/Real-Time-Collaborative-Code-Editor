@@ -256,6 +256,8 @@ test('everything that happened is said in words, with or without a name', () => 
   assert.equal(describe({ kind: 'paste', by: 'sam', chars: 12345 }), 'sam pasted 12,345 characters');
   assert.equal(describe({ kind: 'joined', by: 'sam' }), 'sam joined');
   assert.equal(describe({ kind: 'left', by: 'sam' }), 'sam left the room');
+  assert.equal(describe({ kind: 'ended', by: 'priya' }), 'priya ended the interview');
+  assert.equal(describe({ kind: 'reopened', by: 'priya' }), 'priya reopened the interview');
   assert.equal(describe({ kind: 'run', by: 'sam', status: 'ok' }), 'sam ran the code');
   assert.equal(describe({ kind: 'run', by: 'sam', status: 'error' }), 'sam ran the code, and it failed');
   assert.equal(describe({ kind: 'run', by: 'sam', status: 'timeout' }), 'sam ran the code, and it ran out of time');

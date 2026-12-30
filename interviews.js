@@ -30,6 +30,16 @@
  *
  * Nothing a participant needs to run an interview depends on being the host.
  *
+ * ## Ending
+ *
+ * The host can end an interview, and from then on what the room was left
+ * with is what it has: its code, its language and its question. Without that,
+ * the link goes on working for a week, and a candidate can come back to the
+ * code after the interviewer has stopped watching it. Its language and its
+ * question are refused here; an edit is refused where edits arrive
+ * (`collab-socket.js`), which asks `endedAt`. Notes can still be written, and
+ * the code still run, read and reviewed. The host can reopen it.
+ *
  * ## Persistence
  *
  * For an interview without an owner, the same arrangement as `ot-store.js`:
@@ -110,6 +120,7 @@ const CREATED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @property {string} language
  * @property {object|null} question   as `questions.choice` keeps it: a bank id, or the host's own text
  * @property {string|null} notes      the host's notes as `notes.seal` gives them: ciphertext this module cannot read
+ * @property {number|null} endedAt    when its host ended it, or null
  * @property {object|null} lastRun    memory only: output is not worth a store write
  * @property {boolean} [behind]       for one with an owner: the database is owed what is here
  */
@@ -141,6 +152,7 @@ const newEntry = (now, fields) => ({
   language: DEFAULT_LANGUAGE,
   question: null,
   notes: null,
+  endedAt: null,
   lastRun: null,
   ...fields,
 });
@@ -174,6 +186,8 @@ const digest = (secret) => crypto.createHash('sha256').update(secret).digest();
 /** Whether a host has gone unseen for so long that it is a host no more. */
 const lapsed = (entry, now) => now - entry.hostSeenAt > HOST_IDLE_MS;
 const isLanguage = (value) => typeof value === 'string' && Object.hasOwn(LANGUAGES, value);
+/** When an interview was ended, as it comes back from wherever it was kept: a time, or null. */
+const whenEnded = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
 
 /** roomId -> the last write to the database asked for that has not finished. */
 const writing = new Map();
@@ -188,8 +202,8 @@ const writing = new Map();
  */
 function saveKept(roomId, entry) {
   const write = () => {
-    const { ownerId, language, question, notes: sealed } = entry;
-    return keeper.save(roomId, { ownerId, language, question, notes: sealed });
+    const { ownerId, language, question, notes: sealed, endedAt } = entry;
+    return keeper.save(roomId, { ownerId, language, question, notes: sealed, endedAt });
   };
   const mine = (writing.get(roomId) ?? Promise.resolve()).then(write, write);
   writing.set(roomId, mine);
@@ -218,6 +232,7 @@ async function save(roomId, entry) {
         language: entry.language,
         question: entry.question,
         notes: entry.notes,
+        endedAt: entry.endedAt,
       }),
       TTL_SECONDS
     );
@@ -247,6 +262,7 @@ async function loadKept(roomId) {
     // written are still somebody's notes: called "none", the next thing typed
     // would be saved over them, where as they are they fail to open and say so.
     notes: record.notes,
+    endedAt: whenEnded(record.endedAt),
   });
 }
 
@@ -271,6 +287,7 @@ async function load(roomId) {
       // bank comes back as no question.
       question: questions.choice(parsed.question),
       notes: notes.isSealed(parsed.notes) ? parsed.notes : null,
+      endedAt: whenEnded(parsed.endedAt),
     });
   } catch {
     return null;
@@ -350,10 +367,10 @@ async function create(now = Date.now(), { ownerId = null } = {}) {
   return { roomId, hostSecret };
 }
 
-/** @returns {Promise<{ roomId: string, language: string } | null>} */
+/** @returns {Promise<{ roomId: string, language: string, endedAt: number|null } | null>} */
 async function find(roomId) {
   const entry = await created(roomId);
-  return entry ? { roomId, language: entry.language } : null;
+  return entry ? { roomId, language: entry.language, endedAt: entry.endedAt } : null;
 }
 
 /** The account that keeps this interview, or null if nobody does or there is no such interview. */
@@ -386,12 +403,12 @@ async function keep(roomId, ownerId, reseal) {
   if (!entry || !keeper) return 'refused';
   if (entry.ownerId) return entry.ownerId === ownerId ? caughtUp(roomId, entry) : 'refused';
 
-  const { language, question, notes: before } = entry;
+  const { language, question, notes: before, endedAt } = entry;
   const sealed = reseal(before);
   if (sealed === undefined) return 'unreadable';
   if (sealed !== null && !notes.isSealed(sealed)) return 'refused';
 
-  let outcome = await keeper.add(roomId, { ownerId, language, question, notes: sealed });
+  let outcome = await keeper.add(roomId, { ownerId, language, question, notes: sealed, endedAt });
   // In the database already. Theirs, if an earlier try wrote it and this
   // process was never told: then it is kept, and what is here is the newer.
   const adopted = outcome === 'taken' && (await keeper.load(roomId))?.ownerId === ownerId;
@@ -407,7 +424,8 @@ async function keep(roomId, ownerId, reseal) {
   if (outcome !== 'kept' || entries.get(roomId) !== entry) return outcome === 'full' ? 'full' : 'refused';
 
   const carried = entry.notes === before ? sealed : reseal(entry.notes);
-  entry.behind = adopted || entry.notes !== before || entry.language !== language || entry.question !== question;
+  entry.behind =
+    adopted || entry.notes !== before || entry.language !== language || entry.question !== question || entry.endedAt !== endedAt;
   entry.ownerId = ownerId;
   entry.hostHash = noSecret();
   // Notes that were saved in that moment and cannot be opened are not worth
@@ -493,11 +511,48 @@ async function languageOf(roomId) {
   return (await created(roomId))?.language ?? DEFAULT_LANGUAGE;
 }
 
-/** @returns {Promise<boolean>} whether it was kept: a language on the list, for an interview somebody created */
+/**
+ * When this interview was ended, or null if it has not been, or is not one
+ * this process is holding.
+ *
+ * Answered from memory and without waiting, because an edit is ordered in the
+ * turn it arrives in and cannot wait to be told. Whoever sends one has joined
+ * the room, and joining is what brings an interview into memory.
+ */
+function endedAt(roomId) {
+  return entries.get(roomId)?.endedAt ?? null;
+}
+
+/**
+ * End an interview, or reopen one. Who may is the caller's business.
+ *
+ * @param {boolean} ended
+ * @returns {Promise<{endedAt: number|null, changed: boolean, language: string}|null>}
+ *   what this call left it as, whether that is news, and the language it is
+ *   in; or null if refused: no such interview, or `ended` is not a yes or a no
+ */
+async function setEnded(roomId, ended, now = Date.now()) {
+  if (typeof ended !== 'boolean') return null;
+  const entry = await created(roomId);
+  if (!entry) return null;
+  if ((entry.endedAt !== null) === ended) return { endedAt: entry.endedAt, changed: false, language: entry.language };
+  // Kept apart from the entry: by the time the write is back, somebody else
+  // may have set it again, and this answer is about what this call did.
+  const at = ended ? now : null;
+  entry.endedAt = at;
+  entry.touchedAt = now;
+  await save(roomId, entry);
+  return { endedAt: at, changed: true, language: entry.language };
+}
+
+/**
+ * @returns {Promise<boolean>} whether it was kept: a language on the list,
+ *   for an interview somebody created and has not ended
+ */
 async function setLanguage(roomId, language) {
   if (!isLanguage(language)) return false;
   const entry = await created(roomId);
-  if (!entry) return false;
+  if (!entry || entry.endedAt !== null) return false;
   entry.language = language;
   entry.touchedAt = Date.now();
   await save(roomId, entry);
@@ -518,7 +573,8 @@ async function questionOf(roomId) {
  *
  * Who may is the caller's business; this checks only that it is a question.
  * Only an interview somebody created can be put one: a room that was merely
- * joined has no interviewer to have chosen it.
+ * joined has no interviewer to have chosen it. One that has ended keeps the
+ * question it ended with.
  *
  * @returns {Promise<{question: object|null}|null>} the question as the room is
  *   to be sent it, which is null when it was taken away; or null if refused
@@ -526,7 +582,7 @@ async function questionOf(roomId) {
 async function setQuestion(roomId, input) {
   const entry = await created(roomId);
   const kept = questions.choice(input);
-  if (!entry || (input !== null && !kept)) return null;
+  if (!entry || entry.endedAt !== null || (input !== null && !kept)) return null;
   entry.question = kept;
   entry.touchedAt = Date.now();
   await save(roomId, entry);
@@ -586,6 +642,8 @@ module.exports = {
   isGone,
   isHost,
   hostIsLive,
+  endedAt,
+  setEnded,
   languageOf,
   setLanguage,
   lastRunOf,

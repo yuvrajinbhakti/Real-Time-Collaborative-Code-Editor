@@ -30,6 +30,8 @@ awake](#keeping-it-awake) says what stops that.
   scorecard and a verdict, encrypted where they are kept.
 - **[Playback.](#interview-rooms)** Every edit in order, with pastes and time
   away from the page pointed out.
+- **[An end.](#interview-rooms)** The interviewer ends the interview, and
+  nobody can change the code after that.
 - **[An AI second reading](#ai-code-review)**, if the server has a key: a
   review of the room's code, scored in four parts.
 - **[Accounts](#accounts)**, if the server has a database: sign in by an
@@ -220,6 +222,14 @@ else.
   in the room is told it is recorded, on the way in and for as long as they are
   there; the interviewer's own attention is not recorded. Only the
   interviewer's cookie can read a recording.
+- **Ending.** The interviewer ends the interview, and from then the code, the
+  language and the question are as they were left: everybody's editor is
+  read-only and says why, and so is the editor of anybody who opens the link
+  afterwards. It is the server that holds to it. An edit that was on its way
+  is refused, and whoever typed it is handed their version to copy. What was
+  written can still be run, and the notes, the playback and the AI review work
+  as before. The interviewer can reopen it. Ending and reopening are marked on
+  the playback, and an interview that is kept stays ended across a restart.
 
 ## Tests
 
@@ -507,6 +517,17 @@ There is no billing.
 repository, so adding a question is a commit. One you write during an interview
 lasts as long as that interview; there is no set of your own to pick from yet.
 Java, C++ and Go get the question but not a starter written for it.
+
+**Ending an interview stops the typing, not the visiting, and keeps the code
+no longer than it would have been kept.** The link still opens, for anybody
+who has it; to take it away, delete the interview, which a signed-in
+interviewer can. What it shows is the code as it was left for as long as the
+room has it: a week after the last edit with Redis, and ten minutes after
+the last person leaves without it. After that it is the starter, still
+read-only, so download the code before closing the tab. Reopening is the
+interviewer's alone, so without an account it can be done only while that
+browser is still the interviewer. The list of your interviews does not say
+which have ended.
 
 **Notes go when the interview does, unless it is kept.** For an interview
 nobody signed in for, the record is kept a week with Redis and

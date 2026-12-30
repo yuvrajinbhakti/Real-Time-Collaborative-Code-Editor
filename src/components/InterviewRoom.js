@@ -39,8 +39,11 @@ const LINK_WORDS = {
     live: 'Connected',
     offline: 'Reconnecting. Typing is paused.',
     failed: 'Not connected',
-    gone: 'Ended',
+    gone: 'No longer here',
 };
+
+/** When an interview was ended, as the page says it. */
+const whenOf = (endedAt) => new Date(endedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 /**
  * Who is in the room once somebody has joined. The joiner is sent everybody;
@@ -93,6 +96,11 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const [stranded, setStranded] = useState(false);
     // What the editor held when it had to take the server's text instead.
     const [unsent, setUnsent] = useState(null);
+    // When the interviewer ended this interview, or null. From then on the
+    // code, the language and the question are as they were left: the server
+    // refuses a change to any of them, so the page does not offer one.
+    const [endedAt, setEndedAt] = useState(interview.endedAt ?? null);
+    const [ending, setEnding] = useState(false);
 
     // For the socket handlers below, which are installed once and would
     // otherwise go on seeing the language the room opened in.
@@ -142,6 +150,9 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         notesToggleRef.current?.focus();
     }, []);
     const closePlayback = useCallback(() => setWatching(false), []);
+    // The server refused an edit because the interview has ended, and that
+    // can arrive before the message that says when.
+    const refusedAsEnded = useCallback(() => setEndedAt((known) => known ?? Date.now()), []);
 
     useEffect(() => {
         const remoteRunTimers = new Set();
@@ -210,6 +221,14 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             if (lastRun) setRun(lastRun);
             // Present, as a question or as null, only on our own join.
             if (asked !== undefined) setQuestion(asked);
+            // The same, as a time or as null.
+            if (joined.endedAt !== undefined) setEndedAt(joined.endedAt);
+        });
+
+        connection.on(ACTIONS.ENDED, ({ endedAt: at, language: left, by, socketId }) => {
+            setEndedAt(at ?? null);
+            if (LANGUAGES[left]) setLanguage(left);
+            if (socketId !== connection.id) toast(at ? `${by} ended the interview` : `${by} reopened the interview`);
         });
 
         connection.on(ACTIONS.QUESTION, ({ question: next, by, socketId }) => {
@@ -267,6 +286,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const me = clients.find((client) => client.socketId === socket?.id);
     const isHost = interview.role === 'host' || me?.role === 'host';
     const standing = gone ? 'gone' : stranded ? 'failed' : link;
+    const ended = endedAt !== null;
 
     useEffect(() => {
         if (!isHost) return undefined;
@@ -294,7 +314,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         [question, lastQuestionRef.current, null].some((from) => codeRef.current === starterFor(language, from));
 
     const changeLanguage = (next) => {
-        if (next === language || !LANGUAGES[next]) return;
+        if (ended || next === language || !LANGUAGES[next]) return;
 
         // While nobody has typed, the starter follows the language: Python's
         // `#` comment is not much use left in a file of `//` ones. After the
@@ -344,6 +364,20 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             toast.error('The question was not changed. Reload the page and try again.');
         });
         setPicking(false);
+    };
+
+    // One at a time: the button is there until the room is told, and pressed
+    // twice the second is refused for coming too soon after the first.
+    const endInterview = (end) => {
+        if (!socket || ending) return;
+        setEnding(true);
+        // Not waited on for ever: an answer lost with the connection would
+        // leave the button dead.
+        socket.timeout(8000).emit(ACTIONS.ENDED, { roomId, ended: end }, (lost, done) => {
+            setEnding(false);
+            if (done) return;
+            toast.error(`The interview was not ${end ? 'ended' : 'reopened'}. Reload the page and try again.`);
+        });
     };
 
     const copy = async (text, done) => {
@@ -439,6 +473,13 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                             AI review
                         </button>
                     )}
+                    {/* Shown by role, enforced by the server, like the question.
+                        Once ended, the way back is in the notice that says so. */}
+                    {isHost && !ended && (
+                        <button className="iv-button" onClick={() => endInterview(true)} disabled={standing !== 'live' || ending}>
+                            End interview
+                        </button>
+                    )}
                     <button className="iv-button is-quiet" onClick={() => navigate('/')}>
                         Leave
                     </button>
@@ -452,7 +493,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         {/* Not while apart from the room: it would change here and nowhere else. */}
                         <select
                             value={language}
-                            disabled={standing !== 'live'}
+                            disabled={standing !== 'live' || ended}
                             onChange={(event) => changeLanguage(event.target.value)}
                         >
                             {Object.entries(LANGUAGES).map(([id, { label }]) => (
@@ -483,7 +524,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         {/* Shown by role, enforced by the server: it asks the
                             cookie, whatever this page believes. */}
                         {isHost && (
-                            <button ref={pickerToggleRef} className="iv-button" onClick={() => setPicking(true)}>
+                            <button ref={pickerToggleRef} className="iv-button" onClick={() => setPicking(true)} disabled={ended}>
                                 {question ? 'Change question' : 'Choose a question'}
                             </button>
                         )}
@@ -532,17 +573,34 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                         </div>
                     </div>
                 )}
+                {ended && standing !== 'gone' && (
+                    <div className="iv-notice iv-ended" role="status">
+                        <p>
+                            {isHost ? 'You ended this interview' : 'The interviewer ended this interview'} on{' '}
+                            {whenOf(endedAt)}. The code, the language and the question can no longer be changed.
+                            {isHost && ' Your notes, the playback and the AI review still work.'}
+                        </p>
+                        {isHost && (
+                            <div className="iv-noticeActions">
+                                <button className="iv-button" onClick={() => endInterview(false)} disabled={standing !== 'live' || ending}>
+                                    Reopen interview
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
                 {unsent !== null && (
                     <div className="iv-notice" role="alert">
                         <p>
-                            The editor was out of step with the room and now shows the room’s code. Something typed
-                            here may not have reached it: your version from before is kept.
+                            {ended
+                                ? 'The interview ended before something typed here reached the room, so the editor now shows the room’s code. Your version from before is kept.'
+                                : 'The editor was out of step with the room and now shows the room’s code. Something typed here may not have reached it: your version from before is kept.'}
                         </p>
                         <div className="iv-noticeActions">
                             <button className="iv-button" onClick={() => copy(unsent, 'Your version copied')}>
                                 Copy my version
                             </button>
-                            <button className="iv-button" onClick={restoreUnsent} disabled={standing !== 'live'}>
+                            <button className="iv-button" onClick={restoreUnsent} disabled={standing !== 'live' || ended}>
                                 Put my version back
                             </button>
                             <button className="iv-button is-quiet" onClick={() => setUnsent(null)}>
@@ -565,6 +623,8 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 onUnsent={setUnsent}
                                 onTooLong={tooLong}
                                 language={language}
+                                frozen={ended}
+                                onEnded={refusedAsEnded}
                                 apiRef={editorApiRef}
                                 onRun={handleRun}
                                 onRecent={setRecent}

@@ -48,6 +48,9 @@ const NOT_IN_ROOM = { reason: 'join the room first', code: 'not-in-room' };
 /** And when it sends more than anybody at a keyboard could. */
 const TOO_FAST = { reason: 'too many requests; slow down', code: 'too-fast' };
 
+/** And when it sends an edit for an interview its host has ended. */
+const HAS_ENDED = { reason: 'the interview has ended', code: 'ended' };
+
 /** What a browser is answered when it asks to join a room that has as many in it as one takes. */
 const ROOM_IS_FULL = { full: true, reason: `This interview already has ${MAX_ROOM_PEOPLE} people in it, which is as many as one takes.` };
 
@@ -82,6 +85,7 @@ const RATES = {
     cursor: { burst: 120, everyMs: 1000 / 60 },
     language: BY_HAND,
     question: BY_HAND,
+    end: BY_HAND,
     runStarted: BY_HAND,
     runResult: BY_HAND,
     paste: BY_HAND,
@@ -389,7 +393,15 @@ function attach(io) {
             // so a room filling up sent every name to every person once for
             // each arrival, and somebody joining over and over had the server
             // write the whole room to the whole room as fast as they could ask.
-            socket.emit(ACTIONS.JOINED, { ...arrived, clients: getAllConnectedClients(roomId), lastRun, question });
+            // Whether it has ended is read now, and not when the interview
+            // was looked up: awaits happened, and it may have ended in one.
+            socket.emit(ACTIONS.JOINED, {
+                ...arrived,
+                clients: getAllConnectedClients(roomId),
+                lastRun,
+                question,
+                endedAt: interviews.endedAt(roomId),
+            });
             socket.to(roomId).emit(ACTIONS.JOINED, arrived);
             answer({ joined: true });
         }
@@ -457,6 +469,34 @@ function attach(io) {
             // this name.
             io.to(roomId).emit(ACTIONS.QUESTION, {
                 question: set.question,
+                by: userSocketMap[socket.id],
+                socketId: socket.id,
+            });
+        });
+
+        /*
+         * Ending an interview, and reopening one: the host's alone, and
+         * asked of the cookie each time, like the question. Whether it is
+         * ended is a yes or a no and nothing else. From then on the room is
+         * as it was left: an edit is refused below, and a language or a
+         * question by `interviews` itself.
+         */
+        listen(socket, ACTIONS.ENDED, async ({ roomId, ended }, answer) => {
+            const set =
+                inRoom(socket, roomId) &&
+                typeof ended === 'boolean' &&
+                allowed(socket, 'end') &&
+                (await isHost(socket, roomId)) &&
+                (await interviews.setEnded(roomId, ended));
+            answer(Boolean(set));
+            // Ended already, or open already: nobody has anything to be told.
+            if (!set || !set.changed) return;
+            recording.note(roomId, { kind: ended ? 'ended' : 'reopened', ...from(socket) });
+            io.to(roomId).emit(ACTIONS.ENDED, {
+                endedAt: set.endedAt,
+                // A page that picked a language as it ended, and was not
+                // answered, shows the one it picked until it is told.
+                language: set.language,
                 by: userSocketMap[socket.id],
                 socketId: socket.id,
             });
@@ -615,11 +655,16 @@ function attach(io) {
          * client was told with the text, and an edit that names another, or
          * none, is refused before it is looked at. The client asks for the
          * text again, as it does after any refusal.
+         *
+         * And not into an interview that has ended. A page that knows it has
+         * does not offer to type, so this is for the edit already on its way
+         * when the interview ended, and for whoever is not using the page.
          */
         listen(socket, ACTIONS.OPERATION, ({ roomId, message, epoch }) => {
             let refusal = null;
             if (!inRoom(socket, roomId)) refusal = NOT_IN_ROOM;
             else if (!allowed(socket, 'edit')) refusal = TOO_FAST;
+            else if (interviews.endedAt(roomId) !== null) refusal = HAS_ENDED;
             if (refusal) {
                 metrics.recordOperation('rejected', 0);
                 socket.emit(ACTIONS.OT_ERROR, refusal);

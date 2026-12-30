@@ -27,7 +27,7 @@ const collabSocket = require('./collab-socket');
 const interviewRoutes = require('./interview-routes');
 const otRooms = require('./ot-rooms');
 const recording = require('./recording');
-const { replayOf, markersOf } = require('./src/replay');
+const { replayOf, markersOf, describe } = require('./src/replay');
 const { fakeStore } = require('./fake-store');
 
 let server;
@@ -123,7 +123,7 @@ test('asking about an interview says whether you are its host', async () => {
   const { roomId, cookie } = await createInterview();
 
   const asHost = await fetch(`${base}/api/interviews/${roomId}`, { headers: { cookie } });
-  assert.deepEqual(await asHost.json(), { roomId, language: 'javascript', role: 'host', kept: false });
+  assert.deepEqual(await asHost.json(), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: false });
   assert.ok(asHost.headers.get('set-cookie')?.includes('Expires='), 'the cookie was not renewed');
 
   const asGuest = await fetch(`${base}/api/interviews/${roomId}`);
@@ -364,6 +364,139 @@ test("the host's own question is tidied; one that is not a question changes noth
   assert.equal(await ask(host.socket, { roomId, question: null }), true);
   assert.equal((await removed).question, null);
   assert.equal((await join(roomId, 'lee')).joined.question, null);
+});
+
+/** Ask, as `socket`, for an interview to be ended or reopened; resolves with the server's yes or no. */
+const end = (socket, payload) => socket.emitWithAck(ACTIONS.ENDED, payload);
+
+test('the host ends the interview: everybody is told, and its code, language and question stay as they were until it is reopened', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const started = await open(host.socket, roomId);
+  const guest = await join(roomId, 'sam');
+  await open(guest.socket, roomId);
+  assert.equal(guest.joined.endedAt, null);
+  await type(guest.socket, roomId, started.revision, 1, inserting(0, 'answer\n'));
+  assert.equal(await ask(host.socket, { roomId, question: { id: 'pair-sum' } }), true);
+  const asLeft = otRooms.document(roomId);
+
+  const before = Date.now();
+  const told = [once(host.socket, ACTIONS.ENDED), once(guest.socket, ACTIONS.ENDED)];
+  assert.equal(await end(host.socket, { roomId, ended: true }), true);
+  for (const message of await Promise.all(told)) {
+    assert.ok(message.endedAt >= before && message.endedAt <= Date.now(), 'when it ended is the server’s clock');
+    assert.deepEqual({ ...message, endedAt: 0 }, { endedAt: 0, language: 'javascript', by: 'priya', socketId: host.socket.id });
+  }
+  const endedAt = interviews.endedAt(roomId);
+
+  // The edit that was on its way, and anything sent without the page.
+  const refused = once(guest.socket, ACTIONS.OT_ERROR);
+  guest.socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    message: { type: 'op', revision: started.revision + 1, seq: 2, op: inserting(0, 'after the bell\n') },
+    epoch: epochOf.get(guest.socket),
+  });
+  assert.equal((await refused).code, 'ended');
+  // The host's own typing is no different.
+  const hostRefused = once(host.socket, ACTIONS.OT_ERROR);
+  host.socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    message: { type: 'op', revision: started.revision + 1, seq: 1, op: inserting(0, 'tidying up\n') },
+    epoch: epochOf.get(host.socket),
+  });
+  assert.equal((await hostRefused).code, 'ended');
+  assert.equal(otRooms.document(roomId), asLeft);
+
+  const heard = [];
+  for (const event of [ACTIONS.LANGUAGE, ACTIONS.QUESTION, ACTIONS.OPERATION]) guest.socket.on(event, () => heard.push(event));
+  guest.socket.emit(ACTIONS.LANGUAGE, { roomId, language: 'python' });
+  await quiet(300);
+  assert.equal(await ask(host.socket, { roomId, question: null }), false);
+  await quiet();
+  assert.deepEqual(heard, []);
+
+  // Whoever arrives now is told, and is handed what the room was left with.
+  const late = await join(roomId, 'lee');
+  assert.equal(late.joined.endedAt, endedAt);
+  assert.equal(late.joined.language, 'javascript');
+  assert.equal(late.joined.question.id, 'pair-sum');
+  assert.equal((await open(late.socket, roomId)).document, asLeft);
+  assert.equal((await (await fetch(`${base}/api/interviews/${roomId}`)).json()).endedAt, endedAt);
+
+  // Ending it twice is ending it once: nobody is told again.
+  const again = [];
+  guest.socket.on(ACTIONS.ENDED, (message) => again.push(message));
+  await quiet(300);
+  assert.equal(await end(host.socket, { roomId, ended: true }), true);
+  await quiet();
+  assert.deepEqual(again, []);
+  assert.equal(interviews.endedAt(roomId), endedAt);
+
+  // Running what was written is still everybody's to do.
+  const ran = once(host.socket, ACTIONS.RUN_RESULT);
+  guest.socket.emit(ACTIONS.RUN_RESULT, { roomId, result: { language: 'javascript', status: 'ok', output: '42\n', durationMs: 3 } });
+  assert.equal((await ran).output, '42\n');
+
+  await quiet(300);
+  const reopened = once(guest.socket, ACTIONS.ENDED);
+  assert.equal(await end(host.socket, { roomId, ended: false }), true);
+  assert.deepEqual(await reopened, { endedAt: null, language: 'javascript', by: 'priya', socketId: host.socket.id });
+  const fresh = await open(guest.socket, roomId);
+  await type(guest.socket, roomId, fresh.revision, 1, inserting(0, 'carrying on\n'));
+  assert.ok(otRooms.document(roomId).startsWith('carrying on\n'));
+  assert.equal((await join(roomId, 'kim')).joined.endedAt, null);
+
+  const { recording: recorded } = await (await fetch(recordingAt(roomId), { headers: { cookie } })).json();
+  const said = markersOf(recorded).map(describe);
+  assert.ok(said.indexOf('priya ended the interview') > said.indexOf('priya set the question: Pair with a target sum'));
+  assert.ok(said.indexOf('priya reopened the interview') > said.indexOf('priya ended the interview'));
+  assert.equal(recorded.events.some((event) => event.text === 'after the bell\n' || event.text === 'tidying up\n'), false);
+});
+
+test('nobody but the host of this interview can end or reopen it, and only with a yes or a no', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  const guest = await join(roomId, 'sam');
+  const other = await createInterview();
+  const hostElsewhere = await join(roomId, 'mallory', { cookie: other.cookie });
+  const fromAnotherSite = await join(roomId, 'eve', { cookie, origin: 'https://elsewhere.example' });
+
+  const heard = [];
+  guest.socket.on(ACTIONS.ENDED, (message) => heard.push(message));
+  // A role is not something a message can state.
+  assert.equal(await end(guest.socket, { roomId, ended: true, role: 'host', isHost: true }), false);
+  assert.equal(await end(hostElsewhere.socket, { roomId, ended: true }), false);
+  assert.equal(await end(fromAnotherSite.socket, { roomId, ended: true }), false);
+  // A host cannot reach into a room it has not joined.
+  assert.equal(await end(host.socket, { roomId: other.roomId, ended: true }), false);
+  for (const junk of [undefined, null, 1, 'true', { ended: true }]) {
+    await quiet(300);
+    assert.equal(await end(host.socket, { roomId, ended: junk }), false, `took ${JSON.stringify(junk)} for an answer`);
+  }
+  await quiet();
+  assert.deepEqual(heard, []);
+  assert.equal(interviews.endedAt(roomId), null);
+  assert.equal(interviews.endedAt(other.roomId), null);
+
+  // Nor reopen one the host has ended.
+  await quiet(300);
+  const told = once(guest.socket, ACTIONS.ENDED);
+  assert.equal(await end(host.socket, { roomId, ended: true }), true);
+  await told;
+  heard.length = 0;
+  assert.equal(await end(guest.socket, { roomId, ended: false }), false);
+  await quiet();
+  assert.deepEqual(heard, []);
+  assert.notEqual(interviews.endedAt(roomId), null);
+});
+
+test('ending and reopening too fast is refused, so a room cannot be flickered', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+
+  assert.equal(await end(host.socket, { roomId, ended: true }), true);
+  assert.equal(await end(host.socket, { roomId, ended: false }), false);
+  assert.notEqual(interviews.endedAt(roomId), null);
 });
 
 test('asking again too soon is refused, so the question cannot be flickered', async () => {
@@ -766,6 +899,30 @@ test('arriving is recorded once, however many times the text is asked for', asyn
       ['left', 'sam'],
     ]
   );
+});
+
+test('somebody handed the room’s text again counts their edits from one again, and they are taken', async () => {
+  const { roomId, cookie } = await createInterview();
+  const host = await join(roomId, 'priya', { cookie });
+  await open(host.socket, roomId);
+  const guest = await join(roomId, 'sam');
+  const started = await open(guest.socket, roomId);
+  await type(guest.socket, roomId, started.revision, 1, inserting(0, 'one\n'));
+  await type(guest.socket, roomId, started.revision + 1, 2, inserting(0, 'two\n'));
+
+  // As a browser's editor does after an edit of its was refused: it takes
+  // the text again and starts a new count. Taken for the first two sent
+  // twice, what it typed next was acknowledged and never put in the room.
+  const fresh = await open(guest.socket, roomId);
+  const reached = once(host.socket, ACTIONS.OPERATION);
+  const taken = await type(guest.socket, roomId, fresh.revision, 1, inserting(0, 'three\n'));
+  assert.equal(taken.revision, fresh.revision + 1);
+  assert.equal((await reached).revision, fresh.revision + 1);
+  assert.ok(otRooms.document(roomId).startsWith('three\ntwo\none\n'));
+
+  // The same edit sent twice without asking in between is still made once.
+  await type(guest.socket, roomId, fresh.revision, 1, inserting(0, 'three\n'));
+  assert.ok(otRooms.document(roomId).startsWith('three\ntwo\none\n'));
 });
 
 const openRooms = () => otRooms.stats().map((room) => room.roomId);

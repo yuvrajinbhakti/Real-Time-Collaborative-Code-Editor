@@ -181,11 +181,11 @@ test('whoever is signed in when they create an interview is its host, from any b
   const { roomId, hostCookie } = await create(ada);
   assert.equal(hostCookie, null, 'there is no browser secret to hand out');
 
-  assert.deepEqual(await about(roomId, ada), { roomId, language: 'javascript', role: 'host', kept: true });
+  assert.deepEqual(await about(roomId, ada), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true });
   // Another machine: a new session for the same account, and nothing else.
   const elsewhere = await signIn('ada@example.com');
   assert.equal((await about(roomId, elsewhere)).role, 'host');
-  assert.deepEqual(await about(roomId), { roomId, language: 'javascript', role: 'guest', kept: true });
+  assert.deepEqual(await about(roomId), { roomId, language: 'javascript', endedAt: null, role: 'guest', kept: true });
   const grace = await signIn('grace@example.com');
   assert.equal((await about(roomId, grace)).role, 'guest');
 
@@ -252,7 +252,7 @@ test('the notes, the code and the recording of a kept interview are in the datab
   const restarted = require('./interviews');
   restarted.keepOn(kept);
   try {
-    assert.deepEqual(await restarted.find(roomId), { roomId, language: 'javascript' });
+    assert.deepEqual(await restarted.find(roomId), { roomId, language: 'javascript', endedAt: null });
     assert.equal(await restarted.ownerOf(roomId), (await db.query(`SELECT id FROM accounts WHERE email = 'hopper@example.com'`)).rows[0].id);
   } finally {
     // The rooms write through whichever copy was wired last.
@@ -310,7 +310,7 @@ test('an interview begun without signing in is kept by its host signing in, and 
   assert.ok(done.headers.getSetCookie().some((set) => set.startsWith(`${hostCookie.split('=')[0]}=;`)), 'the browser is told to drop the secret');
   await quiet();
 
-  assert.deepEqual(await about(roomId, priya), { roomId, language: 'javascript', role: 'host', kept: true });
+  assert.deepEqual(await about(roomId, priya), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true });
   assert.equal((await about(roomId, hostCookie)).role, 'guest', 'the secret no longer makes anybody the host');
   assert.equal((await readNotes(roomId, hostCookie)).status, 403);
   // What was written under the browser's secret is read under the account.
@@ -324,6 +324,59 @@ test('an interview begun without signing in is kept by its host signing in, and 
   assert.equal((await keep({ cookie: priya })).status, 204);
   assert.equal((await keep({ cookie: await signIn('rival@example.com') })).status, 403);
   host.socket.close();
+  await quiet();
+});
+
+test('that a kept interview has ended is in the database, comes back from it, and is carried over by one kept afterwards', needsPostgres, async () => {
+  const end = (socket, roomId, ended) => socket.emitWithAck(ACTIONS.ENDED, { roomId, ended });
+  const ada = await signIn('lovelace@example.com');
+  const { roomId } = await create(ada);
+  const host = await join(roomId, 'ada', ada);
+  const started = await open(host.socket, roomId);
+  assert.equal((await row(roomId)).ended_at, null);
+
+  // The host is the account, and nobody else, as for everything else.
+  const guest = await join(roomId, 'sam');
+  assert.equal(await end(guest.socket, roomId, true), false);
+  assert.equal(await end(host.socket, roomId, true), true);
+  const endedAt = interviews.endedAt(roomId);
+  assert.equal((await row(roomId)).ended_at.getTime(), endedAt);
+
+  const refused = once(host.socket, ACTIONS.OT_ERROR);
+  host.socket.emit(ACTIONS.OPERATION, {
+    roomId,
+    message: { type: 'op', revision: started.revision, seq: 1, op: inserting(0, 'late\n') },
+    epoch: epochOf.get(host.socket),
+  });
+  assert.equal((await refused).code, 'ended');
+
+  // A process that has only just started, as far as the interview goes.
+  delete require.cache[require.resolve('./interviews')];
+  const restarted = require('./interviews');
+  restarted.keepOn(kept);
+  try {
+    assert.equal((await restarted.find(roomId)).endedAt, endedAt);
+    assert.equal(await restarted.setLanguage(roomId, 'python'), false);
+  } finally {
+    interviews.keepOn(kept);
+  }
+
+  await quiet(300);
+  assert.equal(await end(host.socket, roomId, false), true);
+  assert.equal((await row(roomId)).ended_at, null);
+  host.socket.close();
+  guest.socket.close();
+
+  // Ended in a browser that was not signed in, and kept after.
+  const begun = await create();
+  const browser = await join(begun.roomId, 'priya', begun.hostCookie);
+  assert.equal(await end(browser.socket, begun.roomId, true), true);
+  const whenEnded = interviews.endedAt(begun.roomId);
+  const priya = await signIn('priya.ended@example.com');
+  assert.equal((await json('POST', `/api/interviews/${begun.roomId}/keep`, {}, { cookie: `${begun.hostCookie}; ${priya}` })).status, 204);
+  assert.equal((await row(begun.roomId)).ended_at.getTime(), whenEnded);
+  assert.equal((await about(begun.roomId, priya)).endedAt, whenEnded);
+  browser.socket.close();
   await quiet();
 });
 

@@ -264,6 +264,13 @@ async function join(roomId, socketId, username, starter) {
   const recent = await store.participants(roomId);
   if (username) store.recordParticipant(roomId, username);
 
+  // Whoever is handed the whole text builds on it from nothing, and numbers
+  // their edits from one again. Asked for a second time on the same socket,
+  // as after an edit was refused, the count from before was still kept: every
+  // edit under it was taken for one sent twice, acknowledged, and never made.
+  // In the same turn as the text is read, so no edit of the old count can
+  // come between them.
+  it.server.forget(socketId);
   const { document, revision } = it.server.snapshot();
   return { document, revision, epoch: it.epoch, recent, cursors: cursorsFor(it, socketId) };
 }

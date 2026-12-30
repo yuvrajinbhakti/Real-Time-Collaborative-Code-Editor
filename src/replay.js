@@ -341,6 +341,10 @@ function describe(marker) {
             return marker.title ? `${who} set the question: ${marker.title}` : `${who} removed the question`;
         case 'run':
             return `${who} ran the code${RUN_ENDINGS[marker.status] ?? ''}`;
+        case 'ended':
+            return `${who} ended the interview`;
+        case 'reopened':
+            return `${who} reopened the interview`;
         case 'snapshot':
             return 'The recording lost the thread here, and carries on from the code the room held';
         default:

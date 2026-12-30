@@ -43,6 +43,8 @@ const gunzip = promisify(zlib.gunzip);
 
 /** A question as the `jsonb` column is given it. A bare null is SQL's, and not JSON's. */
 const asJson = (question) => (question === null ? null : JSON.stringify(question));
+/** When an interview was ended, as its column is given it: `interviews.js` keeps a count of milliseconds, or null. */
+const asTime = (endedAt) => (endedAt ? new Date(endedAt) : null);
 
 /**
  * Keep an interview on an account.
@@ -51,21 +53,21 @@ const asJson = (question) => (question === null ? null : JSON.stringify(question
  * to be carried over: see `documentOf`.
  *
  * @param {string} roomId
- * @param {{ownerId: string, language: string, question: object|null, notes: string|null, fresh?: boolean}} record
+ * @param {{ownerId: string, language: string, question: object|null, notes: string|null, endedAt?: number|null, fresh?: boolean}} record
  *   `notes` already sealed
  * @returns {Promise<'kept'|'full'|'taken'>} `taken` if it is already somebody's
  */
-function add(roomId, { ownerId, language, question, notes, fresh = false }) {
+function add(roomId, { ownerId, language, question, notes, endedAt = null, fresh = false }) {
   return db.transaction(async (client) => {
     // One at a time for an account, so two at once cannot both be the last allowed.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1))', [ownerId]);
     const { rows } = await client.query('SELECT count(*) AS kept FROM interviews WHERE owner_id = $1', [ownerId]);
     if (Number(rows[0].kept) >= MAX_PER_ACCOUNT) return 'full';
     const added = await client.query(
-      `INSERT INTO interviews (room_id, owner_id, language, question, notes, revision)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO interviews (room_id, owner_id, language, question, notes, revision, ended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (room_id) DO NOTHING`,
-      [roomId, ownerId, language, asJson(question), notes, fresh ? 0 : null]
+      [roomId, ownerId, language, asJson(question), notes, fresh ? 0 : null, asTime(endedAt)]
     );
     return added.rowCount === 1 ? 'kept' : 'taken';
   });
@@ -75,20 +77,28 @@ function add(roomId, { ownerId, language, question, notes, fresh = false }) {
  * What is kept about an interview, or null if nobody keeps it. Throws when
  * the database could not be asked.
  *
- * @returns {Promise<{ownerId: string, language: string, question: object|null, notes: string|null}|null>}
+ * @returns {Promise<{ownerId: string, language: string, question: object|null, notes: string|null, endedAt: number|null}|null>}
  */
 async function load(roomId) {
-  const { rows } = await db.query('SELECT owner_id, language, question, notes FROM interviews WHERE room_id = $1', [roomId]);
+  const { rows } = await db.query('SELECT owner_id, language, question, notes, ended_at FROM interviews WHERE room_id = $1', [
+    roomId,
+  ]);
   if (!rows[0]) return null;
-  return { ownerId: rows[0].owner_id, language: rows[0].language, question: rows[0].question, notes: rows[0].notes };
+  return {
+    ownerId: rows[0].owner_id,
+    language: rows[0].language,
+    question: rows[0].question,
+    notes: rows[0].notes,
+    endedAt: rows[0].ended_at?.getTime() ?? null,
+  };
 }
 
 /** Write what has changed about a kept interview. @returns {Promise<boolean>} whether there was one to write to */
-async function save(roomId, { ownerId, language, question, notes }) {
+async function save(roomId, { ownerId, language, question, notes, endedAt }) {
   const { rowCount } = await db.query(
-    `UPDATE interviews SET language = $3, question = $4, notes = $5, touched_at = now()
+    `UPDATE interviews SET language = $3, question = $4, notes = $5, ended_at = $6, touched_at = now()
       WHERE room_id = $1 AND owner_id = $2`,
-    [roomId, ownerId, language, asJson(question), notes]
+    [roomId, ownerId, language, asJson(question), notes, asTime(endedAt)]
   );
   return rowCount === 1;
 }

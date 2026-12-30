@@ -29,6 +29,7 @@ const ACTIONS = {
     RUN_STARTED: 'run-started', // somebody pressed Run, in their own browser
     RUN_RESULT: 'run-result', // what that run printed, as text, for everyone else
     QUESTION: 'question', // host -> server: put this question to the room, answered yes or no; server -> everyone: it is
+    ENDED: 'ended', // host -> server: end the interview, or reopen it, answered yes or no; server -> everyone: when it ended, or null
 
     // What a browser says about itself, for the recording the interviewer can
     // watch back. Client -> server only: nobody else in the room is sent them.

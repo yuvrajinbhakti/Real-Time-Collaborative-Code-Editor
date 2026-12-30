@@ -90,16 +90,36 @@ const RETRY_CAP_MS = 15000;
  *
  * `onTooLong` is called when something typed or pasted was not put in,
  * because the code would have been longer than a room's may be.
+ *
+ * `frozen` says the interview has been ended: the code is read and not
+ * written, by this page as by everybody's. `onEnded` is called when the
+ * server says so first, by refusing an edit for that reason.
  */
-const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChange, onRecent, onLink, onUnsent, onTooLong }) => {
+const Editor = ({
+    socket,
+    roomId,
+    joinedAs,
+    language,
+    frozen = false,
+    apiRef,
+    onRun,
+    onCodeChange,
+    onRecent,
+    onLink,
+    onUnsent,
+    onTooLong,
+    onEnded,
+}) => {
     const editorRef = useRef(null);
     const markersRef = useRef([]);
     const linkRef = useRef(null);
     // Whether edits flow both ways just now, for what is set up outside the effect that knows.
     const liveRef = useRef(false);
+    const frozenRef = useRef(frozen);
+    frozenRef.current = frozen;
     // The newest of each, for code that is set up once.
     const told = useRef({});
-    told.current = { onRun, onCodeChange, onRecent, onLink, onUnsent, onTooLong };
+    told.current = { onRun, onCodeChange, onRecent, onLink, onUnsent, onTooLong, onEnded };
 
     // The editor itself, created once.
     useEffect(() => {
@@ -180,8 +200,9 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
                     // Not while apart from the room. Being read-only stops a
                     // person typing and does not stop this, and an edit made
                     // now would be sent from a client the room has stopped
-                    // answering, or be replaced with the room's text.
-                    if (!cm || !liveRef.current) return;
+                    // answering, or be replaced with the room's text. Nor
+                    // into an interview that has ended, which would refuse it.
+                    if (!cm || !liveRef.current || frozenRef.current) return;
                     // A line past the last one is clipped to the end of the document.
                     cm.replaceRange(text, { line: 0, ch: 0 }, { line: cm.lineCount(), ch: 0 });
                 },
@@ -380,7 +401,7 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             attempts = 0;
             live = true;
             liveRef.current = true;
-            cm.setOption('readOnly', false);
+            cm.setOption('readOnly', frozenRef.current);
             say('live');
             // Where we are, straight away. Reporting only on movement meant
             // somebody who joined and sat still was invisible to everyone
@@ -509,8 +530,13 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
 
         const onDisconnected = ({ socketId }) => presence?.forget(socketId);
 
-        const onOtError = ({ reason }) => {
+        const onOtError = ({ reason, code }) => {
             console.error('[ot] refused:', reason);
+            // The interview ended with this edit on its way, and the refusal
+            // can be the first this page hears of it. Said before the room's
+            // text is asked for, so that the editor is not opened to typing
+            // when it arrives.
+            if (code === 'ended') told.current.onEnded?.();
             if (waiting !== null) askAgain();
             else recover();
         };
@@ -552,7 +578,8 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
          * of typing, or a selection typed over. See `groupHistory`.
          */
         const step = (which) => () => {
-            if (!live) return;
+            // Being read-only stops typing and does not stop this.
+            if (!live || frozenRef.current) return;
             const made = history[which]();
             cm.operation(() => {
                 for (const op of made) bound.apply(op);
@@ -644,6 +671,13 @@ const Editor = ({ socket, roomId, joinedAs, language, apiRef, onRun, onCodeChang
             hold();
         };
     }, [socket, roomId]);
+
+    // An interview that ends, or is reopened, while this page is in it.
+    // While apart from the room the editor is read-only whatever this says,
+    // and `settled` asks again on the way back.
+    useEffect(() => {
+        if (editorRef.current && liveRef.current) editorRef.current.setOption('readOnly', frozen);
+    }, [frozen]);
 
     // After the effect above, so there is something to tell. Each time this
     // page joins the room, on whichever connection, is a time to ask for it.
