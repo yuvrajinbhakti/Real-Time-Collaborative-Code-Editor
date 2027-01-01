@@ -68,9 +68,6 @@
       "@typescript-eslint/parser": "^5.0.0",
       "typescript": "^4.9.5"
     },
-    "engine.io": "6.6.12",
-    "engine.io-client": "6.6.8",
-    "socket.io-adapter": "2.5.8",
     "proxy-addr": "2.0.8"
   }
 }
