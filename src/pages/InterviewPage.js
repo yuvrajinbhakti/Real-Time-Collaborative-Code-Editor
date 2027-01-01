@@ -8,10 +8,30 @@ import { MAX_NAME, rememberedName, rememberName } from '../session';
 /*
  * The room is most of the application: the editor, the merge engine, the
  * socket. It is fetched apart from the page, so the first page and this one
- * arrive without it, and asked for as soon as somebody is on their way in,
- * so it is usually here by the time they have typed a name.
+ * arrive without it.
+ *
+ * It is still usually here by the time somebody has typed a name. The
+ * browser is told it will be wanted (`webpackPrefetch`), and fetches it when
+ * it has nothing better to do, without running it; a browser that takes no
+ * such hint is asked for it at the first letter of the name, or at once if
+ * the name is already known. It used to be loaded and run as the page
+ * opened, and somebody reading the page, or arriving at one that had
+ * expired, paid for an editor they never saw.
  */
-const loadRoom = () => import('../components/InterviewRoom');
+const loadRoom = () => import(/* webpackPrefetch: true */ '../components/InterviewRoom');
+
+/*
+ * Asked for ahead of being drawn, once. A failure here is not the end of
+ * it: drawing the room asks again, and says so if that fails. Once, because
+ * a fetch that failed is forgotten, and every letter typed after it would
+ * be three more requests for files that are not there.
+ */
+let roomAskedFor = false;
+function askForRoom() {
+    if (roomAskedFor) return;
+    roomAskedFor = true;
+    loadRoom().catch(() => {});
+}
 
 /*
  * A page that was open across a deploy names a room that is no longer
@@ -75,8 +95,8 @@ const InterviewPage = () => {
     const [draft, setDraft] = useState('');
 
     useEffect(() => {
-        // A failure here is not the end of it: drawing the room asks again, and says so if that fails.
-        loadRoom().catch(() => {});
+        // Somebody who has a name is going straight in: while the server is asked, not after.
+        if (rememberedName()) askForRoom();
     }, []);
 
     useEffect(() => {
@@ -139,7 +159,10 @@ const InterviewPage = () => {
                     aria-label="Your name"
                     maxLength={MAX_NAME}
                     value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => {
+                        askForRoom();
+                        setDraft(event.target.value);
+                    }}
                     autoFocus
                 />
                 <button type="submit" className="btn createBtn iv-gateGo" disabled={!draft.trim()}>

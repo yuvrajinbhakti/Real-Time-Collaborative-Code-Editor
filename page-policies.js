@@ -119,6 +119,8 @@ function attach(app) {
  * itself, as a 200: a script whose contents were HTML, which is what a
  * browser holding last week's page gets after a deploy.
  *
+ * So is any other file that is not there: see `namesAFile`.
+ *
  * Call after every route: any other address is the page, which works out
  * for itself what is at it, and whatever went wrong on the way is answered
  * last of all.
@@ -127,9 +129,23 @@ function serveBuild(app, dir) {
   app.use('/static', express.static(path.join(dir, 'static'), { immutable: true, maxAge: '1y' }));
   app.use('/static', (req, res) => res.status(404).end());
   app.use(express.static(dir, { setHeaders: wallInTheFrame }));
-  app.get('*', (req, res) => res.sendFile(path.join(dir, 'index.html')));
+  app.get('*', (req, res) => {
+    if (namesAFile(req.path)) res.status(404).end();
+    else res.sendFile(path.join(dir, 'index.html'));
+  });
   app.use(refuseQuietly);
 }
+
+/**
+ * Whether an address is a file's and not a page's: it ends in a name with an
+ * extension, or is under /.well-known, where every address is a file's.
+ *
+ * Whatever reads such an address is a program, and was being sent the page
+ * as a 200. One that went looking for /llms.txt or /.well-known/ard.json
+ * was told it had found it, and then that what it found was broken. No page
+ * has an address like these: an interview's is a UUID.
+ */
+const namesAFile = (address) => /\.[^/]+\/*$/.test(address) || /^\/\.well-known(\/|$)/i.test(address);
 
 const REFUSALS = { 404: 'There is nothing at this address.', 413: 'That request is too large.' };
 

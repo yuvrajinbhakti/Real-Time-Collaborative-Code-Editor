@@ -181,11 +181,11 @@ test('whoever is signed in when they create an interview is its host, from any b
   const { roomId, hostCookie } = await create(ada);
   assert.equal(hostCookie, null, 'there is no browser secret to hand out');
 
-  assert.deepEqual(await about(roomId, ada), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true });
+  assert.deepEqual(await about(roomId, ada), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true, hasQuestion: false });
   // Another machine: a new session for the same account, and nothing else.
   const elsewhere = await signIn('ada@example.com');
   assert.equal((await about(roomId, elsewhere)).role, 'host');
-  assert.deepEqual(await about(roomId), { roomId, language: 'javascript', endedAt: null, role: 'guest', kept: true });
+  assert.deepEqual(await about(roomId), { roomId, language: 'javascript', endedAt: null, role: 'guest', kept: true, hasQuestion: false });
   const grace = await signIn('grace@example.com');
   assert.equal((await about(roomId, grace)).role, 'guest');
 
@@ -310,7 +310,7 @@ test('an interview begun without signing in is kept by its host signing in, and 
   assert.ok(done.headers.getSetCookie().some((set) => set.startsWith(`${hostCookie.split('=')[0]}=;`)), 'the browser is told to drop the secret');
   await quiet();
 
-  assert.deepEqual(await about(roomId, priya), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true });
+  assert.deepEqual(await about(roomId, priya), { roomId, language: 'javascript', endedAt: null, role: 'host', kept: true, hasQuestion: false });
   assert.equal((await about(roomId, hostCookie)).role, 'guest', 'the secret no longer makes anybody the host');
   assert.equal((await readNotes(roomId, hostCookie)).status, 403);
   // What was written under the browser's secret is read under the account.

@@ -159,6 +159,19 @@
     border-radius: 12px;
 }
 
+.client-initials {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    color: #fff;
+    font: bold 14.67px Helvetica, Arial, sans-serif;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
 /* In the colour their cursor is drawn in, which is how a cursor is told to
    be theirs once the name over it has gone. */
 .client-face.is-ringed {
@@ -372,6 +385,11 @@
     border-right: 1px solid #343746;
     font-size: 14px;
     line-height: 1.55;
+}
+
+.iv-questionWait {
+    margin: 0;
+    opacity: 0.6;
 }
 
 .iv-questionHead {
@@ -1444,16 +1462,18 @@ textarea.iv-input {
     }
 
     /* A face, a name and a badge in a line, not a column: stacked, three
-       people were a strip a fifth of a phone's height. The picture is sized
-       by its own attributes, so it is scaled and not resized. */
+       people were a strip a fifth of a phone's height. */
     .iv-people .client {
         flex-direction: row;
         gap: 6px;
         max-width: none;
     }
 
-    .iv-people .client .sb-avatar {
-        zoom: 0.64;
+    .iv-people .client-initials {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        font-size: 9.4px;
     }
 
     .iv-people .userName,
@@ -1533,6 +1553,12 @@ textarea.iv-input {
         max-height: 32vh;
         border-right: 0;
         border-bottom: 1px solid #343746;
+    }
+
+    /* As tall as a question is let be, which most are: the editor under it
+       is then where it will be once the question is here. */
+    .iv-question.is-awaited {
+        height: 32vh;
     }
 
     .iv-work {

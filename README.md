@@ -623,6 +623,11 @@ a chat or a feed to show, and no image. That tag needs the site's full
 address, and the page is a file built before anybody knows where it will be
 served.
 
+**It is built for browsers from 2022 on.** Chrome, Edge and Firefox from 100
+and Safari from 15.4 (`browserslist` in `package.json`). The script is no
+longer rewritten for anything older, nor sent with copies of what older
+browsers lack, and one of them is shown an empty page.
+
 **The room is laid out for a laptop.** On a tablet the sidebar becomes a strip
 along the top, and on a phone the question, the editor and the output are one
 column that scrolls. That is enough to read, run and make a small change from

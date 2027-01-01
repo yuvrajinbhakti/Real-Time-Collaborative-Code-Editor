@@ -280,7 +280,19 @@ function attach(app) {
       const host = await hostOf(req, res, roomId);
       // Whether it is kept is told to everybody: it is how the page knows to
       // offer its owner, arriving signed out, the way back in.
-      res.json({ ...interview, role: host ? 'host' : 'guest', kept: Boolean(await interviews.ownerOf(roomId)) });
+      //
+      // Whether there is a question, and not the question: that is told on
+      // joining the room, which everybody in it is shown and the recording
+      // notes, and here it would be told to whoever opened the link and went
+      // away again. That there is one is enough for the room to be drawn
+      // with the place for it. Drawn without, the question arrived a moment
+      // later and pushed the editor a third of the way across the page.
+      res.json({
+        ...interview,
+        role: host ? 'host' : 'guest',
+        kept: Boolean(await interviews.ownerOf(roomId)),
+        hasQuestion: (await interviews.questionOf(roomId)) !== null,
+      });
     } catch (error) {
       console.error('[interviews] lookup failed:', error.message);
       res.status(500).json({ message: 'Could not load the interview.' });

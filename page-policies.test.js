@@ -49,6 +49,44 @@ test('hashed files may be kept for good, the page is asked for each time, and a 
   assert.equal(await missing.text(), '', 'the page was sent in place of a script');
 });
 
+test('an address that is a file\'s is that file or nothing, and never the page in its place', async (t) => {
+  const build = mkdtempSync(path.join(os.tmpdir(), 'build-'));
+  mkdirSync(path.join(build, 'static'), { recursive: true });
+  const PAGE = '<!doctype html><title>the page</title>';
+  writeFileSync(path.join(build, 'index.html'), PAGE);
+  writeFileSync(path.join(build, 'llms.txt'), '# What this is\n');
+
+  const app = express();
+  pagePolicies.attach(app);
+  pagePolicies.serveBuild(app, build);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, resolve));
+  t.after(() => {
+    server.close();
+    rmSync(build, { recursive: true, force: true });
+  });
+  const get = (address) => fetch(`http://localhost:${server.address().port}${address}`);
+
+  const there = await get('/llms.txt');
+  assert.equal(there.status, 200);
+  assert.match(there.headers.get('content-type'), /^text\/plain/);
+  assert.equal(await there.text(), '# What this is\n');
+
+  // What a program goes looking for, and used to be told it had found: the page, as a 200.
+  for (const address of ['/.well-known/ard.json', '/.well-known/ai-catalog.json', '/.well-known/', '/.WELL-KNOWN/x', '/sitemap.xml', '/ads.txt', '/interview/some-room/extra.json', '/favicon.ico', '/llms.txt/', '/nothing.txt//']) {
+    const response = await get(address);
+    assert.equal(response.status, 404, address);
+    assert.equal(await response.text(), '', `${address} was answered with something`);
+  }
+
+  // A page's address is still the page, whatever the page then makes of it.
+  for (const address of ['/', '/interview/0b9f6c0e-8a59-4c4e-9d0b-6a2c4f1f1a11', '/sign-in', '/interviews', '/editor/an-old-room', '/nothing-here', '/interview/x?file=a.txt']) {
+    const response = await get(address);
+    assert.equal(response.status, 200, address);
+    assert.equal(await response.text(), PAGE, address);
+  }
+});
+
 /** A request with its address sent exactly as written: `fetch` would tidy it first. */
 const raw = (port, address, headers = {}) =>
   new Promise((resolve, reject) => {

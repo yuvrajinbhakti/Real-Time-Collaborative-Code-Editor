@@ -92,6 +92,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const [showReview, setShowReview] = useState(false);
     const [reviewsAsked, setReviewsAsked] = useState(0);
     const [question, setQuestion] = useState(null);
+    // That there is a question is known before the question is: the page was
+    // told so on its way in, and is told the question on being let in. Until
+    // then its place is kept, so the editor is not moved aside when it comes.
+    const [questionAwaited, setQuestionAwaited] = useState(Boolean(interview.hasQuestion));
     const [questionShown, setQuestionShown] = useState(true);
     const [picking, setPicking] = useState(false);
     const [notesShown, setNotesShown] = useState(false);
@@ -242,7 +246,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             if (current) setLanguage(current);
             if (lastRun) setRun(lastRun);
             // Present, as a question or as null, only on our own join.
-            if (asked !== undefined) setQuestion(asked);
+            if (asked !== undefined) {
+                setQuestion(asked);
+                setQuestionAwaited(false);
+            }
             // The same, as a time or as null.
             if (joined.endedAt !== undefined) setEndedAt(joined.endedAt);
         });
@@ -462,6 +469,12 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         setReviewsAsked((count) => count + 1);
     };
 
+    // Until the server has said who is here, the one person on their way in:
+    // so that what is under the list is not moved down when it fills. Not
+    // once the server has said no, which is nobody being here.
+    const refused = gone || stranded;
+    const arriving = clients.length === 0 && !refused;
+    const present = arriving ? [{ socketId: null, username: name, role: interview.role }] : clients;
     const absent = recent.filter((person) => !clients.some((client) => client.username === person.username));
     const recordedNotice = isHost
         ? 'Playback shows how the code was written, what was pasted, and when a candidate left the page. Everybody here is told.'
@@ -474,13 +487,13 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 <Brand className="iv-logo" />
                 <h3 className="iv-sideHeading">In the room</h3>
                 <div className="iv-people">
-                    {clients.map((client) => (
+                    {present.map((client) => (
                         <Client
-                            key={client.socketId}
+                            key={client.socketId ?? 'me'}
                             username={client.username}
                             isHost={client.role === 'host'}
-                            // Nobody is shown a cursor of their own.
-                            colour={client.socketId === joinedAs ? null : colourFor(client.socketId)}
+                            // Nobody is shown a cursor of their own, and nobody has one before they are in.
+                            colour={!client.socketId || client.socketId === joinedAs ? null : colourFor(client.socketId)}
                         />
                     ))}
                 </div>
@@ -578,7 +591,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                             cookie, whatever this page believes. */}
                         {isHost && (
                             <button ref={pickerToggleRef} className="iv-button" onClick={() => setPicking(true)} disabled={ended}>
-                                {question ? 'Change question' : 'Choose a question'}
+                                {question || questionAwaited ? 'Change question' : 'Choose a question'}
                             </button>
                         )}
                         {isHost && (
@@ -668,6 +681,11 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 <div className="iv-body">
                     {question && questionShown && (
                         <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
+                    )}
+                    {!question && questionAwaited && !refused && (
+                        <section className="iv-question is-awaited" aria-label="Question" aria-busy="true">
+                            <p className="iv-questionWait">The question is on its way.</p>
+                        </section>
                     )}
                     <div
                         ref={workRef}

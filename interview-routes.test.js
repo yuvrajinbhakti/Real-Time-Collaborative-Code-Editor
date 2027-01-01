@@ -15,6 +15,7 @@ const express = require('express');
 
 const interviews = require('./interviews');
 const interviewRoutes = require('./interview-routes');
+const questions = require('./questions');
 
 /** A server of its own for each test that counts requests, so that none uses up another's allowance. */
 async function serve(t, { behindProxy = false } = {}) {
@@ -45,6 +46,33 @@ test('only this site\'s own page creates an interview: another site\'s request i
   const own = await fetch(`${base}/api/interviews`, { method: 'POST', headers: { origin: base } });
   assert.equal(own.status, 201);
   assert.equal((await fetch(`${base}/api/interviews`, { method: 'POST' })).status, 201);
+});
+
+test('a page is told on its way in that there is a question, and not what it is', async (t) => {
+  const base = await serve(t);
+  const created = await fetch(`${base}/api/interviews`, { method: 'POST' });
+  const { roomId } = await created.json();
+  const cookie = created.headers.getSetCookie().map((set) => set.split(';')[0]).join('; ');
+  const asked = (headers = {}) => fetch(`${base}/api/interviews/${roomId}`, { headers }).then((response) => response.json());
+
+  assert.equal((await asked()).hasQuestion, false, 'a question nobody chose');
+
+  for (const put of [{ title: 'Reverse a xylophone', prompt: 'In place, and say what it costs.' }, { id: questions.list()[0].id }]) {
+    assert.ok(await interviews.setQuestion(roomId, put));
+    const { title, prompt } = await interviews.questionOf(roomId);
+    for (const [who, headers] of [['guest', {}], ['host', { cookie }]]) {
+      const told = await asked(headers);
+      assert.equal(told.role, who);
+      assert.equal(told.hasQuestion, true, who);
+      // Not under any name: the question is for whoever is in the room.
+      const all = JSON.stringify(told);
+      assert.ok(!all.includes(title) && !all.includes(prompt.slice(0, 20)), `${who} was sent the question: ${all}`);
+      assert.deepEqual(Object.keys(told).sort(), ['endedAt', 'hasQuestion', 'kept', 'language', 'role', 'roomId']);
+    }
+  }
+
+  assert.ok(await interviews.setQuestion(roomId, null));
+  assert.equal((await asked()).hasQuestion, false, 'a question that was taken away');
 });
 
 test('creating is counted per caller, and for IPv6 a caller is a /64: a new address from the same one is the same caller', async (t) => {

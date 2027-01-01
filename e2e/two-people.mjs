@@ -199,12 +199,14 @@ try {
     await host.until(`location.pathname.startsWith('/interview/') && document.querySelector('.CodeMirror')`, 'the room');
     await host.evaluate(`void 0`);
     const invite = await host.evaluate('location.href');
-    await host.until(`document.querySelector('.iv-people')?.textContent.includes('Priya')`, 'host in the list');
+    await host.until(`document.querySelector('.iv-standing.is-live') && document.querySelector('.iv-people')?.textContent.includes('Priya')`, 'host in the list');
     check('host is badged Interviewer', (await host.evaluate(`document.querySelector('.iv-people').textContent`)).includes('Interviewer'));
     check('host cookie is not readable by script', (await host.evaluate('document.cookie')) === '');
     const kept = JSON.parse(await host.evaluate(`Promise.all([document.querySelector('script[src*="/static/js/main."]').src, location.href].map((address) => fetch(address).then((r) => r.headers.get('cache-control') ?? ''))).then(JSON.stringify)`));
     check('the script may be kept for good, and the page is asked for each time', kept[0].includes('immutable') && !kept[1].includes('immutable'), JSON.stringify(kept));
     check('host has AI review button', await host.evaluate(`Boolean(__button('AI review'))`));
+    const asked = JSON.parse(await host.evaluate(`Promise.all(['/llms.txt', '/.well-known/ard.json', '/no-such-file.txt'].map((address) => fetch(address).then(async (r) => [r.status, r.headers.get('content-type') ?? '', (await r.text()).slice(0, 2)]))).then(JSON.stringify)`));
+    check('an address that is a file\'s is the file or a 404, and never the page in its place', asked[0][0] === 200 && asked[0][1].startsWith('text/plain') && asked[0][2] === '# ' && asked[1][0] === 404 && asked[2][0] === 404, JSON.stringify(asked));
 
     // --- run JavaScript before anyone else is there
     let r = await run(host);
@@ -214,12 +216,21 @@ try {
     await guest.goto(invite);
     await guest.until(`document.body.textContent.includes('Join the interview')`, 'the name prompt');
     check('guest is asked for a name', true);
+    const early = JSON.parse(await guest.evaluate(`JSON.stringify({
+        run: document.querySelectorAll('script[src*="/static/js/"]').length,
+        hinted: document.querySelectorAll('link[rel="prefetch"][as="script"]').length,
+        linked: document.querySelectorAll('link[rel="stylesheet"]').length,
+        styled: getComputedStyle(document.querySelector('.iv-gate')).display,
+    })`));
+    check('before there is a name the room\'s script is asked for and not run, and the page\'s styles came in the page', early.run === 1 && early.hinted >= 1 && early.linked === 0 && early.styled === 'flex', JSON.stringify(early));
     await guest.evaluate(`__fill('input[aria-label="Your name"]', 'Arjun'); __button('Join').click()`);
-    await guest.until(`document.querySelector('.CodeMirror') && document.querySelector('.iv-people')?.textContent.includes('Arjun')`, 'guest in the room');
+    await guest.until(`document.querySelector('.iv-standing.is-live') && document.querySelector('.iv-people')?.textContent.includes('Arjun')`, 'guest in the room');
     await guest.evaluate(`void 0`);
     await guest.until(`__code().includes('solve')`, 'guest document');
     const guestPeople = await guest.evaluate(`[...document.querySelectorAll('.iv-people > *')].map((e) => e.textContent)`);
     check('guest sees both people, one Interviewer', guestPeople.length === 2 && guestPeople.filter((p) => p.includes('Interviewer')).length === 1 && guestPeople.find((p) => p.includes('Interviewer')).includes('Priya'), JSON.stringify(guestPeople));
+    const faces = await guest.evaluate(`JSON.stringify([...document.querySelectorAll('.iv-people .client-initials')].map((face) => [face.textContent, getComputedStyle(face).backgroundColor, face.offsetWidth === face.offsetHeight]))`);
+    check('each person\'s picture is their initial, on the colour that goes with their name', faces === JSON.stringify([['P', 'rgb(126, 55, 148)', true], ['A', 'rgb(103, 174, 63)', true]]), faces);
     check('guest has no AI review button', !(await guest.evaluate(`Boolean(__button('AI review'))`)));
     check('late joiner sees the last run', (await guest.until(`__output().trim() === 'hello' && __status()`, 'last run on guest', 4000).catch(() => '')).includes('run by Priya'));
     await host.until(`document.querySelector('.iv-people').textContent.includes('Arjun')`, 'guest on host list');
@@ -408,9 +419,28 @@ try {
     await settled();
     check('an untouched starter from the last question does not outlive it', (await host.evaluate('__code()')) === (await guest.evaluate('__code()')) && (await host.evaluate('__code()')).includes('def solve(value)'), JSON.stringify(await host.evaluate('__code()')));
 
+    // On a screen wide enough that the question is beside the editor, which is where it used to push it from.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1350, height: 940, deviceScaleFactor: 1, mobile: false }, guest.sessionId);
+    // Whether the place for the question was there the first time the room
+    // was drawn, and the question not yet. Asked as well as what moved,
+    // because here the server answers within a frame or two, and a room
+    // drawn twice in one frame is seen to move nothing.
+    const { identifier: watchingTheFirstDraw } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((changes, watching) => { if (!document.querySelector('.iv-work')) return; window.__askedAtFirst = [Boolean(document.querySelector('.iv-question')), Boolean(document.querySelector('.iv-questionTitle'))].join(); watching.disconnect(); }).observe(document, { childList: true, subtree: true });` }, guest.sessionId);
     await guest.goto(await guest.evaluate('location.href'));
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: watchingTheFirstDraw }, guest.sessionId);
     await guest.until(`document.querySelector('.iv-questionTitle')`, 'the question after a reload', 8000).catch(() => {});
     check('whoever joins later is shown the question', ((await panel(guest)) ?? '').startsWith('Reverse'));
+    await guest.until(`document.querySelectorAll('.iv-people .client').length === 2 && __code().length > 0`, 'the room to fill', 8000).catch(() => {});
+    const moved = await guest.evaluate(`new Promise((resolve) => {
+        let total = 0;
+        new PerformanceObserver((list) => { for (const shift of list.getEntries()) if (!shift.hadRecentInput) total += shift.value; }).observe({ type: 'layout-shift', buffered: true });
+        setTimeout(() => resolve(total), 500);
+    })`);
+    const askedAtFirst = await guest.evaluate('window.__askedAtFirst');
+    const toldEarly = await guest.evaluate(`fetch(location.pathname.replace('/interview/', '/api/interviews/')).then((r) => r.text())`);
+    check('and the room is drawn with the place for it from the start: nothing on the page is moved when the question comes', askedAtFirst === 'true,false' && moved < 0.02, JSON.stringify({ askedAtFirst, moved }));
+    check('the question itself is told only to somebody let into the room', toldEarly.includes('"hasQuestion":true') && !toldEarly.includes('Reverse'), toldEarly);
+    await send('Emulation.clearDeviceMetricsOverride', {}, guest.sessionId);
 
     await sleep(300);
     await host.evaluate(`__button('Change question').click()`);
@@ -677,7 +707,7 @@ try {
     await send('Network.setBlockedURLs', { urls: [] }, stranger.sessionId);
     // The page fetched itself again, so the helpers `goto` puts on a page are not on this one.
     await stranger.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reload').click()`);
-    check('once the room is served again, reloading goes in', (await stranger.until(`document.querySelector('.CodeMirror') && document.querySelector('.iv-people')?.textContent.includes('Tab left open')`, 'the room after reloading', 8000).catch(() => false)) === true);
+    check('once the room is served again, reloading goes in', (await stranger.until(`document.querySelector('.iv-standing.is-live') && document.querySelector('.iv-people')?.textContent.includes('Tab left open')`, 'the room after reloading', 8000).catch(() => false)) === true);
     check('and the next time it goes missing the page will be fetched again', (await stranger.evaluate(`sessionStorage.getItem('interview-room-refetched')`)) === null);
 
     // --- the interviewer's notes
@@ -700,7 +730,7 @@ try {
     await host.evaluate(`document.querySelector('[aria-label="Testing: 1, Poor"]').click()`);
     check('pressing a rating again takes it back', (await pressed(host)) === 'Code: 3, Good | Verdict: Yes', await pressed(host));
     await host.until(`document.querySelector('.iv-notesStatus').textContent === 'Saved'`, 'the second save', 6000).catch(() => {});
-    check('nothing of them is in the page the candidate has', !(await guest.evaluate(`document.documentElement.outerHTML`)).includes('xylophone') && !(await guest.evaluate(`document.documentElement.outerHTML`)).includes('iv-notes'));
+    check('nothing of them is in the page the candidate has', !(await guest.evaluate(`document.documentElement.outerHTML`)).includes('xylophone') && !(await guest.evaluate(`document.body.outerHTML`)).includes('iv-notes'));
     check('nor in storage the page can read', await host.evaluate(`!JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]).includes('xylophone')`));
 
     await host.goto(await host.evaluate('location.href'));
@@ -784,7 +814,7 @@ try {
     check('watching changed nothing in the room', (await guest.evaluate('__code()')) === (await host.evaluate('__code()')) && (await guest.evaluate('__code()')).startsWith('!' + pasted));
     await host.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
     check('Escape closes it and hands the keyboard back', (await host.until(`!document.querySelector('.iv-replayCode') && document.activeElement === __button('Playback')`, 'the playback to close', 3000).catch(() => false)) === true);
-    check('none of it is in the page the candidate has', !(await guest.evaluate(`document.documentElement.outerHTML`)).includes('iv-replay'));
+    check('none of it is in the page the candidate has', !(await guest.evaluate(`document.body.outerHTML`)).includes('iv-replay'));
 
     // --- undo and redo, with real keys
     {

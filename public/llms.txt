@@ -1,0 +1,22 @@
+# Code sync: coding interview room
+
+> A shared code editor for technical interviews: one link, a question, code that runs, and a recording for the interviewer. Nothing to install, and no account needed by the candidate.
+
+## Pages
+
+- [Start an interview](/): makes a room, and a link to send to the candidate.
+- [Sign in](/sign-in): optional, and only where the server has accounts turned on. Keeps interviews on an account.
+- [Kept interviews](/interviews): the interviews an account has kept.
+
+An interview is at `/interview/<id>`. That address is the way into it, so it is private to the people it was sent to. Every page is drawn by JavaScript.
+
+## What a room has
+
+- One editor that everybody in the room types in at the same time, in JavaScript, Python, Java, C++ or Go.
+- Run: JavaScript and Python run in the browser. Java, C++ and Go are compiled and run by a compiler service.
+- A question, chosen by the interviewer from a bank or written by them.
+- For the interviewer only: notes, a scorecard, an AI review of the code, and a playback of how the code was written.
+
+## Source
+
+- [Source code and README](https://github.com/yuvrajinbhakti/Real-Time-Collaborative-Code-Editor): how it works, how to run it, and its limits.

@@ -6,7 +6,6 @@ import 'codemirror/mode/javascript/javascript';
 import 'codemirror/mode/python/python';
 import 'codemirror/mode/clike/clike';
 import 'codemirror/mode/go/go';
-import 'codemirror/addon/edit/closetag';
 import 'codemirror/addon/edit/closebrackets';
 import { Client } from 'ot-core/client';
 import { applyOperation, operationsFromChanges, REMOTE_ORIGIN } from 'ot-core/codemirror5';
@@ -140,7 +139,6 @@ const Editor = ({
                     // text it was given, character for character.
                     ...TEXT_OPTIONS,
                     theme: 'dracula',
-                    autoCloseTags: true,
                     autoCloseBrackets: true,
                     lineNumbers: true,
                     // Until the room's text has arrived there is nothing to
