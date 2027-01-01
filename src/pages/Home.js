@@ -8,12 +8,11 @@ import Brand from '../components/Brand';
 import RoomPreview from '../components/RoomPreview';
 import './Home.css';
 
-// What the room has, said of this server as it is: nothing here is promised
-// for later, and what does not run yet is said not to.
+// What the room has, said as it is: nothing here is promised for later.
 const IN_THE_ROOM = [
     ['One link, no accounts', 'Send the link. Your candidate types a name and is in the room with you.'],
     ['One editor for both of you', 'You type in the same code and see each other’s cursors as you go.'],
-    ['Code that runs', 'JavaScript and Python run in the browser, at the press of a button. Java, C++ and Go are highlighted but do not run yet.'],
+    ['Code that runs', 'At the press of a button. JavaScript and Python run in the browser, and Java, C++ and Go on a compiler service.'],
     ['A question to set', 'Ten questions with starter code, or write your own. It sits beside the editor.'],
     ['Notes only you see', 'Notes as it happens, a scorecard of four criteria and a verdict, and a summary to copy out.'],
     ['Playback', 'How the code was written, what was pasted, and when the candidate left the page. Everybody in the room is told it is recorded.'],

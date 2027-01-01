@@ -51,11 +51,14 @@ const RUN_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘↵' : 'Ctrl �
 /**
  * Whether the window is too narrow for the question, the notes and the review
  * to all be open beside the editor. Where it is, the question gives way to
- * the third of them: it is the one a button in the bar brings back. Not
- * narrower than that again, where the review opens over the page and takes
- * no room from it.
+ * the third of them, until one of the others is closed or a button in the bar
+ * brings it back. Not narrower than that again, where the review opens over
+ * the page and takes no room from it.
  */
 const crowded = () => window.matchMedia('(min-width: 1101px) and (max-width: 1749px)').matches;
+
+/** Whether the room is one column that scrolls, with the output under the code: as the styles have it. */
+const oneColumn = () => window.matchMedia('(max-width: 720px)').matches;
 
 /** When an interview was ended, as the page says it. */
 const whenOf = (endedAt) => new Date(endedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -96,7 +99,16 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     // told so on its way in, and is told the question on being let in. Until
     // then its place is kept, so the editor is not moved aside when it comes.
     const [questionAwaited, setQuestionAwaited] = useState(Boolean(interview.hasQuestion));
-    const [questionShown, setQuestionShown] = useState(true);
+    // Whether it is wanted here, and whether it has given way to what was
+    // opened beside it all the same: see `crowded`. Kept apart, so that one
+    // somebody hid is not brought back by closing something else.
+    const [questionWanted, setQuestionWanted] = useState(true);
+    const [questionAside, setQuestionAside] = useState(false);
+    const questionShown = questionWanted && !questionAside;
+    const showQuestion = useCallback(() => {
+        setQuestionWanted(true);
+        setQuestionAside(false);
+    }, []);
     const [picking, setPicking] = useState(false);
     const [notesShown, setNotesShown] = useState(false);
     const notesToggleRef = useRef(null);
@@ -146,7 +158,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     }, []);
     const closePicker = useCallback(() => setPicking(false), []);
     const currentCode = useCallback(() => codeRef.current, []);
-    const closeReview = useCallback(() => setShowReview(false), []);
+    const closeReview = useCallback(() => {
+        setShowReview(false);
+        setQuestionAside(false);
+    }, []);
     // A review that cannot be drawn costs the review, not the room.
     const reviewBroken = useCallback(
         (retry) => (
@@ -172,6 +187,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     // back on the button that opens it rather than left nowhere.
     const hideNotes = useCallback(() => {
         setNotesShown(false);
+        setQuestionAside(false);
         notesToggleRef.current?.focus();
     }, []);
     const closePlayback = useCallback(() => setWatching(false), []);
@@ -263,7 +279,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         connection.on(ACTIONS.QUESTION, ({ question: next, by, socketId }) => {
             lastQuestionRef.current = questionRef.current;
             setQuestion(next);
-            setQuestionShown(true);
+            showQuestion();
             if (socketId !== connection.id) {
                 toast(next ? `${by} set the question: ${next.title}` : `${by} removed the question`);
             } else if (replaceCodeRef.current) {
@@ -306,7 +322,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
             clearTimeout(joinTimer);
             connection.disconnect();
         };
-    }, [roomId, name]);
+    }, [roomId, name, showQuestion]);
 
     // Whoever opened this page as the host goes on being shown the host's
     // buttons. What the server says on joining used to be able to take them
@@ -401,6 +417,18 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         });
     };
 
+    // On a phone the output is under the code and off the screen, and pressing
+    // Run looked like nothing. So whoever pressed it is taken there, and again
+    // when the output has come and is taller, unless they have moved on
+    // meanwhile. By its foot: its head could come to rest under the bar.
+    const ranAt = useRef(null);
+    useEffect(() => {
+        if (!runs.mine && ranAt.current === null) return;
+        const stayed = runs.mine || Math.abs(window.scrollY - ranAt.current) < 8;
+        if (stayed && oneColumn()) workRef.current?.querySelector('.iv-output')?.scrollIntoView({ block: 'end' });
+        ranAt.current = runs.mine ? window.scrollY : null;
+    }, [runs.mine]);
+
     const chooseQuestion = (choice, replaceCode) => {
         replaceCodeRef.current = replaceCode;
         socket?.emit(ACTIONS.QUESTION, { roomId, question: choice }, (done) => {
@@ -464,7 +492,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         }
         // Only on opening it: asked for again with it open, the question may
         // have been brought back on purpose.
-        if (!showReview && notesShown && crowded()) setQuestionShown(false);
+        if (!showReview && notesShown && crowded()) setQuestionAside(true);
         setShowReview(true);
         setReviewsAsked((count) => count + 1);
     };
@@ -480,6 +508,13 @@ const InterviewRoom = ({ roomId, name, interview }) => {
         ? 'Playback shows how the code was written, what was pasted, and when a candidate left the page. Everybody here is told.'
         : 'The interviewer can replay how the code was written, and sees what was pasted and when this page was left.';
     const running = runState.shownRunning(runs, name);
+    // The host, let in and with nobody else here: what there is to do is send the link.
+    const waiting = isHost && joinedAs !== null && clients.length === 1 && !ended;
+    const inviteButton = (
+        <button className={waiting ? 'iv-button is-primary' : 'iv-button'} onClick={copyInvite}>
+            Copy invite link
+        </button>
+    );
 
     return (
         <div className="iv-room">
@@ -502,6 +537,19 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     <span className="iv-recordedMark">Recorded</span>
                     <span className="iv-recordedDetail">{recordedNotice}</span>
                 </p>
+                {/* By the people it adds to, for whoever does the inviting. The
+                    line is under the button, which stays where it is when the
+                    line goes. */}
+                {isHost && (
+                    <div className="iv-invite">
+                        {inviteButton}
+                        {waiting && (
+                            <p className="iv-inviteWait">
+                                Waiting for your candidate.<span> Send them this link.</span>
+                            </p>
+                        )}
+                    </div>
+                )}
                 {isHost && <KeepInterview roomId={roomId} kept={interview.kept} />}
                 {/* Only rendered when the server persists rooms, and only for
                     people who are not already in the list above. */}
@@ -519,9 +567,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     </div>
                 )}
                 <div className="iv-sideActions">
-                    <button className="iv-button" onClick={copyInvite}>
-                        Copy invite link
-                    </button>
+                    {!isHost && inviteButton}
                     <button className="iv-button" onClick={downloadCode}>
                         Download code
                     </button>
@@ -583,7 +629,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     </span>
                     <div className="iv-barEnd">
                         {question && !questionShown && (
-                            <button className="iv-button" onClick={() => setQuestionShown(true)}>
+                            <button className="iv-button" onClick={showQuestion}>
                                 Show question
                             </button>
                         )}
@@ -606,7 +652,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                                 aria-expanded={notesShown}
                                 aria-controls={NOTES_PANEL_ID}
                                 onClick={() => {
-                                    if (!notesShown && showReview && crowded()) setQuestionShown(false);
+                                    setQuestionAside(!notesShown && showReview && crowded());
                                     setNotesShown(!notesShown);
                                 }}
                             >
@@ -680,7 +726,7 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                 )}
                 <div className="iv-body">
                     {question && questionShown && (
-                        <QuestionPanel question={question} onHide={() => setQuestionShown(false)} />
+                        <QuestionPanel question={question} onHide={() => setQuestionWanted(false)} />
                     )}
                     {!question && questionAwaited && !refused && (
                         <section className="iv-question is-awaited" aria-label="Question" aria-busy="true">

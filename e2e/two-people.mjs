@@ -182,6 +182,8 @@ try {
     check('the first page says what this is, with the name and the button to start in view', tall.says === 'Run a coding interview from one link.' && tall.above && narrowest.above, JSON.stringify({ tall, narrowest }));
     check('it lists what the room has, and no AI review where this server makes none', tall.listed.length === 6 && tall.listed.includes('Playback') && !tall.listed.some((what) => what.includes('AI')), JSON.stringify(tall.listed));
     check('its footer is under everything, at the foot of a window taller than the page, and no size of it is wider than the window', tall.under && tall.atFoot && narrowest.under && tall.over === 0 && narrowest.over === 0, JSON.stringify({ tall, narrowest }));
+    const runs = await host.evaluate(`document.querySelector('.home-what').textContent`);
+    check('it says that code in every language here runs', runs.includes('JavaScript and Python run') && runs.includes('Java, C++ and Go') && !runs.includes('do not run'), runs);
     // The same page on a server that does make them: told so, and drawn again as it is on arriving.
     await host.evaluate(`(() => {
         const real = window.fetch;
@@ -207,6 +209,10 @@ try {
     check('host has AI review button', await host.evaluate(`Boolean(__button('AI review'))`));
     const asked = JSON.parse(await host.evaluate(`Promise.all(['/llms.txt', '/.well-known/ard.json', '/no-such-file.txt'].map((address) => fetch(address).then(async (r) => [r.status, r.headers.get('content-type') ?? '', (await r.text()).slice(0, 2)]))).then(JSON.stringify)`));
     check('an address that is a file\'s is the file or a 404, and never the page in its place', asked[0][0] === 200 && asked[0][1].startsWith('text/plain') && asked[0][2] === '# ' && asked[1][0] === 404 && asked[2][0] === 404, JSON.stringify(asked));
+
+    const inviting = () => host.evaluate(`JSON.stringify([document.querySelector('.iv-inviteWait')?.textContent ?? null, __button('Copy invite link').classList.contains('is-primary'), [...document.querySelectorAll('button')].filter((button) => button.textContent.trim() === 'Copy invite link').length])`);
+    const alone = JSON.parse(await inviting());
+    check('a host who is alone is told who they are waiting for, by the button that copies the link', alone[0]?.startsWith('Waiting for your candidate') && alone[1] && alone[2] === 1, JSON.stringify(alone));
 
     // --- run JavaScript before anyone else is there
     let r = await run(host);
@@ -234,6 +240,9 @@ try {
     check('guest has no AI review button', !(await guest.evaluate(`Boolean(__button('AI review'))`)));
     check('late joiner sees the last run', (await guest.until(`__output().trim() === 'hello' && __status()`, 'last run on guest', 4000).catch(() => '')).includes('run by Priya'));
     await host.until(`document.querySelector('.iv-people').textContent.includes('Arjun')`, 'guest on host list');
+    const joined = JSON.parse(await inviting());
+    check('and no longer once somebody has come, with the link still there to copy', joined[0] === null && !joined[1] && joined[2] === 1, JSON.stringify(joined));
+    check('a guest is not told to send the link, and can copy it', await guest.evaluate(`!document.querySelector('.iv-inviteWait') && Boolean(__button('Copy invite link'))`));
 
     // --- language: guest picks Python while the starter is untouched
     await guest.evaluate(`__fill('.iv-field select', 'python')`);
@@ -1104,12 +1113,63 @@ try {
         const threeAsked = await sizes(1440, 900);
         await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
         await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close', 3000).catch(() => false);
-        const broughtBack = await host.evaluate(`Boolean(__button('Show question'))`);
-        if (broughtBack) await host.evaluate(`__button('Show question').click()`);
-        check('opening the review beside the question and the notes on a laptop hides the question, which a button brings back',
-            threeAsked.question === 0 && threeAsked.notes > 0 && threeAsked.editor >= 540 && broughtBack, JSON.stringify({ threeAsked, broughtBack }));
+        const broughtBack = await sizes(1440, 900);
+        check('opening the review beside the question and the notes on a laptop hides the question, and closing it brings the question back',
+            threeAsked.question === 0 && threeAsked.notes > 0 && threeAsked.editor >= 540 && broughtBack.question === laptop.question, JSON.stringify({ threeAsked, broughtBack }));
+        // The other way out of it: the notes are closed, and the review stays.
+        await host.evaluate(`__button('AI review').click()`);
+        await host.until(`Boolean(document.querySelector('.aiResultsWrap'))`, 'the review again', 3000).catch(() => false);
+        const askedAgain = await sizes(1440, 900);
+        await host.evaluate(`__button('Notes').click()`);
+        const notesGone = await sizes(1440, 900);
+        // Hidden by hand, it is nobody's to bring back.
+        await host.evaluate(`document.querySelector('.iv-questionHead button').click()`);
+        await host.evaluate(`__button('Notes').click()`);
+        await host.evaluate(`document.querySelector('[aria-label="Close the review"]').click()`);
+        await host.until(`!document.querySelector('.aiResultsWrap')`, 'the review to close again', 3000).catch(() => false);
+        const byHand = await sizes(1440, 900);
+        const offered = await host.evaluate(`Boolean(__button('Show question'))`);
+        if (offered) await host.evaluate(`__button('Show question').click()`);
+        check('closing the notes brings it back too, and one hidden by hand stays hidden until it is asked for',
+            askedAgain.question === 0 && notesGone.question > 0 && notesGone.notes === 0 && byHand.question === 0 && offered && (await sizes(1440, 900)).question > 0,
+            JSON.stringify({ askedAgain, notesGone, byHand, offered }));
         const tablet = await sizes(820, 1180);
         const phone = await sizes(390, 844);
+        // On a phone the output is under the code. The guest's own page is the
+        // same size, and is not moved by somebody else's run.
+        await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }, guest.sessionId);
+        await sleep(300);
+        const seen = (who) => who.evaluate(`(() => { const box = document.querySelector('.iv-output').getBoundingClientRect(); return JSON.stringify({ top: Math.round(box.top), bottom: Math.round(box.bottom), bar: Math.round(document.querySelector('.iv-bar').getBoundingClientRect().bottom), high: innerHeight, at: Math.round(scrollY) }); })()`).then(JSON.parse);
+        await host.evaluate(`__type(${JSON.stringify("for line in range(60):\n    print(line)\n")}); scrollTo(0, 0); true`);
+        await guest.evaluate(`scrollTo(0, 0); true`);
+        await settled();
+        const beforeRun = await seen(host);
+        const ranOnPhone = await run(host);
+        await sleep(300);
+        const [afterRun, elsewhere] = [await seen(host), await seen(guest)];
+        check('pressing Run on a phone brings the output into view, on the page of whoever pressed it and no other',
+            beforeRun.bottom > beforeRun.high && ranOnPhone.output.includes('59') && afterRun.top >= afterRun.bar && afterRun.bottom <= afterRun.high && afterRun.bottom - afterRun.top > beforeRun.bottom - beforeRun.top && elsewhere.at === 0, JSON.stringify({ beforeRun, afterRun, elsewhere }));
+        // From under it, where the notes are: what is brought back is not left under the bar.
+        await host.evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+        await sleep(200);
+        const below = await seen(host);
+        await run(host);
+        await sleep(300);
+        const fromBelow = await seen(host);
+        // Gone elsewhere before the answer came, and left there.
+        await host.evaluate(`__type(${JSON.stringify("import time\nend = time.time() + 1.5\nwhile time.time() < end:\n    pass\nprint('late')\n")}); true`);
+        await settled();
+        await host.evaluate(`__button('Run').click()`);
+        await host.until(`__button('Running…')`, 'the slow run', 3000).catch(() => false);
+        await sleep(300);
+        const taken = await seen(host);
+        await host.evaluate(`scrollTo(0, 0); true`);
+        const late = await host.until(`__output().includes('late')`, 'its output', 10000).catch(() => false);
+        await sleep(300);
+        const leftAlone = await seen(host);
+        check('so does pressing it from the notes under the output, and somebody who has scrolled away before it ends is left where they are',
+            below.top < below.bar && fromBelow.top >= fromBelow.bar && fromBelow.bottom <= fromBelow.high && taken.at > 0 && late === true && leftAlone.at === 0, JSON.stringify({ below, fromBelow, taken, late, leftAlone }));
+        await send('Emulation.clearDeviceMetricsOverride', {}, guest.sessionId);
         await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, host.sessionId);
         await host.evaluate(`__button('Notes').click()`);
         check('with the question and the notes open beside it on a laptop, the editor still has room for a line of code', laptop.question > 0 && laptop.notes > 0 && laptop.editor >= 540 && laptop.over === 0, JSON.stringify(laptop));

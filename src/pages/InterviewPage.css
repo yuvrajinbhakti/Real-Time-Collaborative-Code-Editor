@@ -197,6 +197,21 @@
     background: #f1c75b;
 }
 
+.iv-invite {
+    margin-top: 16px;
+}
+
+.iv-invite .iv-button {
+    width: 100%;
+}
+
+.iv-inviteWait {
+    margin: 8px 0 0;
+    font-size: 13px;
+    line-height: 1.4;
+    color: #c9cbd6;
+}
+
 .iv-sideActions {
     margin-top: auto;
     padding-top: 16px;
@@ -394,7 +409,7 @@
 
 .iv-questionHead {
     display: flex;
-    align-items: flex-start;
+    align-items: baseline;
     justify-content: space-between;
     gap: 8px;
 }
@@ -1492,6 +1507,24 @@ textarea.iv-input {
         flex-direction: row;
     }
 
+    .iv-invite {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 0;
+    }
+
+    .iv-inviteWait {
+        margin: 0;
+        white-space: nowrap;
+    }
+
+    .iv-inviteWait span {
+        display: none;
+    }
+
+    .iv-invite .iv-button,
     .iv-sideActions .iv-button {
         padding: 6px 10px;
         font-size: 13px;
@@ -1512,6 +1545,11 @@ textarea.iv-input {
 /* A phone. Everything is one column and the page scrolls: fitted into the
    height of the screen, the editor was left five lines under the question. */
 @media (max-width: 720px) {
+    /* No room for the words in the strip; the button beside them is enough. */
+    .iv-inviteWait {
+        display: none;
+    }
+
     .iv-room {
         height: auto;
         min-height: 100vh;
@@ -1656,6 +1694,12 @@ textarea.iv-input {
 
 .iv-notice.is-serious {
     border-left-color: #ff9c8a;
+}
+
+/* Given the keyboard when it appears. Inside its edges, which are the screen's. */
+.iv-ended:focus-visible {
+    outline: 2px solid #4aed88;
+    outline-offset: -2px;
 }
 
 .iv-notice p {
