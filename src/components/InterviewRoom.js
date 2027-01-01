@@ -8,6 +8,7 @@ import languages from '../languages';
 import limits from '../limits';
 import { initSocket } from '../socket';
 import { keepWarm, runCode } from '../runner';
+import { runElsewhere } from '../run-elsewhere';
 import runState from '../run-state';
 import Client from './Client';
 import Editor, { colourFor } from './Editor';
@@ -367,13 +368,17 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     // their browser, and takes nothing from this one.
     const handleRun = async () => {
         const chosen = language;
-        if (runningMineRef.current || !LANGUAGES[chosen].runnable) return;
+        if (runningMineRef.current) return;
 
         runningMineRef.current = true;
         tellRuns({ type: 'started' });
         socket?.emit(ACTIONS.RUN_STARTED, { roomId });
 
-        const result = await runCode(chosen, codeRef.current);
+        // Here, or at a compiler service for a language no browser compiles.
+        const result =
+            LANGUAGES[chosen].runsIn === 'service'
+                ? await runElsewhere(socket, roomId, chosen, codeRef.current)
+                : await runCode(chosen, codeRef.current);
         setRun({ ...result, language: chosen, by: name });
         runningMineRef.current = false;
         tellRuns({ type: 'finished' });
@@ -461,7 +466,6 @@ const InterviewRoom = ({ roomId, name, interview }) => {
     const recordedNotice = isHost
         ? 'Playback shows how the code was written, what was pasted, and when a candidate left the page. Everybody here is told.'
         : 'The interviewer can replay how the code was written, and sees what was pasted and when this page was left.';
-    const runnable = LANGUAGES[language].runnable;
     const running = runState.shownRunning(runs, name);
 
     return (
@@ -553,10 +557,10 @@ const InterviewRoom = ({ roomId, name, interview }) => {
                     <button
                         className="iv-button is-primary"
                         onClick={handleRun}
-                        disabled={!runnable || runs.mine}
-                        title={runnable ? 'Run (Ctrl/Cmd + Enter)' : `${LANGUAGES[language].label} cannot be run here yet`}
+                        disabled={runs.mine}
+                        title="Run (Ctrl/Cmd + Enter)"
                         aria-keyshortcuts="Control+Enter Meta+Enter"
-                        data-keys={runnable && !runs.mine ? RUN_KEYS : undefined}
+                        data-keys={runs.mine ? undefined : RUN_KEYS}
                     >
                         {runs.mine ? 'Running…' : 'Run'}
                     </button>

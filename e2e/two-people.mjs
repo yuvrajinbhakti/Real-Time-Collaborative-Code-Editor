@@ -12,6 +12,7 @@
 // Needs a Chromium to drive: CHROME_BIN, or the headless shell that
 // `npx playwright install chromium-headless-shell` puts in its cache.
 import { spawn } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { connect as connectTo, createServer } from 'node:net';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,12 +30,34 @@ const PORT = 9334;
 const SHAKY_PORT = Number(SERVER_PORT) + 1;
 const SHAKY = `http://localhost:${SHAKY_PORT}`;
 
+/**
+ * A stand-in for the compiler service that Java, C++ and Go are run by, so
+ * that nothing here leaves the machine. It notes what it was sent, and
+ * answers in the shapes godbolt.org does.
+ */
+const compiled = [];
+const standInCompiler = createHttpServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+        const asked = JSON.parse(body);
+        compiled.push({ method: req.method, url: req.url, headers: req.headers, asked });
+        const answer = asked.source.includes('DOES_NOT_COMPILE')
+            ? { code: 1, didExecute: false, stdout: [], stderr: [{ text: '<source>:1: error: the stand-in says no' }], buildResult: { code: 1, stderr: [{ text: '<source>:1: error: the stand-in says no' }] } }
+            : { code: 0, didExecute: true, timedOut: false, truncated: false, execTime: 42, stdout: [{ text: 'hello from the stand-in' }], stderr: [], buildResult: { code: 0, stderr: [] } };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(answer));
+    });
+});
+await new Promise((resolve) => standInCompiler.listen(0, '127.0.0.1', resolve));
+const RUNNER_PORT = standInCompiler.address().port;
+
 /** Everything the server printed, to check what it did not. */
 let serverLog = '';
 
 /** Start the server and resolve once it answers. */
 async function startServer() {
-    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT, GEMINI_API_KEY: '', OPENAI_API_KEY: '', REDIS_URL: '', REDIS_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('node', [SERVER], { cwd: REPO, env: { ...process.env, PORT: SERVER_PORT, GEMINI_API_KEY: '', OPENAI_API_KEY: '', REDIS_URL: '', REDIS_HOST: '', RUNNER_URL: `http://127.0.0.1:${RUNNER_PORT}` }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => (serverLog += chunk));
     child.stderr.on('data', (chunk) => (serverLog += chunk));
     for (let i = 0; i < 100; i++) {
@@ -426,11 +449,44 @@ try {
     await host.evaluate(`__button('Remove the question').click()`);
     await host.until(`__button('Choose a question')`, 'the question to go again');
 
-    // --- a language that cannot run
+    // --- a language the browser has no compiler for, which the server asks a compiler service to run
     await host.evaluate(`__fill('.iv-field select', 'java')`);
-    await host.until(`document.querySelector('.iv-outputNote')`, 'the cannot-run note');
-    check('Java disables Run and says why', await host.evaluate(`__button('Run').disabled && document.querySelector('.iv-outputNote').textContent.includes('Java cannot be run')`));
-    check('guest Run is disabled too', await guest.until(`__button('Run').disabled`, 'guest run disabled', 3000).catch(() => false));
+    await host.until(`document.querySelector('.iv-outputNote')`, 'the note that Java is run elsewhere');
+    check('Java says, to both, that running it sends the code to a compiler service',
+        (await host.evaluate(`document.querySelector('.iv-outputNote').textContent`)).includes('Pressing Run sends the code there')
+        && await guest.until(`document.querySelector('.iv-outputNote')?.textContent.includes('Java is compiled and run by a compiler service')`, 'the note on the guest', 3000).catch(() => false));
+    // Both programs are short: fifty characters put in at once is listed in the recording, and what is listed is counted further down.
+    const JAVA = 'public class Main {\n    // nothing yet\n}\n';
+    const heldBeforeJava = await host.evaluate('__code()');
+    await host.evaluate(`__type(${JSON.stringify(JAVA)})`);
+    await sleep(300);
+    r = await run(host);
+    check('Java is run, and what it printed is shown', r.status.startsWith('Java · run by Priya · Finished · 42 ms') && r.output === 'hello from the stand-in\n', `${r.status} | ${JSON.stringify(r.output)}`);
+    check('to the guest as well', await guest.until(`__output().includes('hello from the stand-in') && __status().startsWith('Java · run by Priya')`, 'the run on the guest', 4000).catch(() => false));
+    {
+        const sentOut = compiled.at(-1);
+        const all = JSON.stringify(sentOut ?? null);
+        const interview = (await host.evaluate('location.pathname')).split('/').pop();
+        check('the service is sent the program, fit for a file of any name, and nothing about who ran it or where',
+            compiled.length === 1 && sentOut.method === 'POST' && sentOut.url === '/api/compiler/java2502/compile'
+            && sentOut.asked.source === JAVA.replace('public class', '       class')
+            && !sentOut.headers.cookie && !sentOut.headers.origin && !sentOut.headers['x-forwarded-for']
+            && !all.includes('Priya') && !all.includes(interview),
+            all.slice(0, 300));
+    }
+    await guest.evaluate(`__type('public class Main { DOES_NOT_COMPILE }\\n')`);
+    await sleep(300);
+    r = await run(guest);
+    check('a program that does not compile is an error that says what the compiler said', r.status.startsWith('Java · run by Arjun · Ended with an error') && r.output.includes('error: the stand-in says no'), `${r.status} | ${JSON.stringify(r.output)}`);
+    // Back to what the room held before these runs, which the rest of this script was written against.
+    await host.evaluate(`__type(${JSON.stringify(heldBeforeJava)})`);
+    await guest.until(`__code() === ${JSON.stringify(heldBeforeJava)}`, 'the code from before the Java runs to be put back');
+    check('the editor ends where the output begins, and the heading of the output is not under it', await host.evaluate(`(() => {
+        const code = document.querySelector('.iv-editor .CodeMirror').getBoundingClientRect();
+        const output = document.querySelector('.iv-output').getBoundingClientRect();
+        const title = document.querySelector('.iv-outputTitle').getBoundingClientRect();
+        return code.bottom <= output.top + 1 && Boolean(document.elementFromPoint(title.left + 2, title.top + 2)?.closest('.iv-output'));
+    })()`));
 
     // --- the keyboard gets out of the editor, and cannot get behind a dialog
     const inEditor = `Boolean(document.activeElement?.closest('.CodeMirror'))`;

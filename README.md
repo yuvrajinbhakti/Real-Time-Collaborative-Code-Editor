@@ -23,7 +23,8 @@ awake](#keeping-it-awake) says what stops that.
   Operational Transform, with the merge tested for convergence. Your cursor,
   scroll position and undo history survive the other person typing.
 - **[Code that runs.](#interview-rooms)** JavaScript and Python run in the
-  browser, in a sandbox with no network, and everybody sees the output.
+  browser, in a sandbox with no network; Java, C++ and Go are run by a
+  compiler service. Everybody sees the output.
 - **[A question to set.](#interview-rooms)** Ten in the bank with starter
   code, or one written on the spot.
 - **[Notes only the interviewer sees.](#interview-rooms)** Free text, a
@@ -192,6 +193,23 @@ else.
   whether it ends are still its own to say. Python is [Pyodide](https://pyodide.org), served
   from this server rather than a CDN; the page downloads it once and hands it
   to the sandbox, because a frame with no origin gets no browser cache.
+- **Run, for Java, C++ and Go.** A browser has no compiler for these, and
+  nothing is compiled on this server either: it holds secrets and has no
+  sandbox to put a stranger's program in. The server passes the program to
+  [Compiler Explorer](https://godbolt.org), which compiles it, runs it in a
+  sandbox of its own and says what it printed. Only the program goes: no
+  name, no interview, no address. The panel says so before anybody presses
+  Run. Java and C++ answer in a second or three; Go takes most of a minute
+  there. A program is stopped after 20 seconds, and input cannot be typed
+  to one. godbolt.org is free and run by volunteers, so every run is
+  counted three times: a few in a row for one connection, ten and then one
+  every six seconds for one address, and twenty and then one every two
+  seconds for the whole site, with three in flight for an address and
+  eight for everybody. When it says it is being asked too often, it is
+  left alone for a minute. `RUNNER_URL`
+  names another Compiler Explorer to use, such as
+  [one of your own](https://github.com/compiler-explorer/compiler-explorer),
+  or is `off` for a deployment that sends no code anywhere.
 - **Keyboard.** Tab indents in the editor; Escape and then Tab (or Shift-Tab)
   moves out of it. Ctrl or Cmd with Enter runs the code, which the Run button
   says. An open dialog is the only thing on the page that can be reached, and
@@ -391,6 +409,7 @@ GEMINI_MODEL=gemini-3.8-flash         # optional; change it when Google retires 
 GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite # optional; asked when the first is overloaded, out of allowance or slow (off for none)
 GEMINI_THINKING_LEVEL=low             # optional; how hard it thinks first (minimal, low, medium, high, xhigh; off for a model before Gemini 3)
 AI_REVIEW_DAILY_LIMIT=500             # optional; calls to the AI provider the whole site may make in 24 hours
+RUNNER_URL=https://godbolt.org        # optional; the Compiler Explorer that runs Java, C++ and Go (off to send no code anywhere)
 OPENAI_API_KEY=...                    # optional alternative to Gemini
 TRUST_PROXY=1                         # optional; proxies in front of the server (default 1 in production, 0 otherwise)
 ALLOWED_ORIGINS=https://app.example   # optional; other sites whose pages may connect. Its own pages always may.
@@ -513,8 +532,13 @@ at 75ms P95, >10,000 ops/sec, error rate under 0.5% — all real, all measured
 against code that no longer exists, and all about throughput rather than
 correctness. They are here as history, not as a claim about the current build.
 
-**Java, C++ and Go do not run.** They highlight. Running them needs a compiler,
-which means a sandbox on a server, which does not exist yet.
+**Java, C++ and Go are run by somebody else.** The program is sent to
+godbolt.org, a free service run by volunteers that promises this site
+nothing: it can slow down, limit how often it is asked, or stop. Go is slow
+there already. A program in those languages cannot be given input, and what
+it printed and what it wrote to its error stream come back apart, so the
+order between the two is lost. Set `RUNNER_URL` to a Compiler Explorer of
+your own before depending on it.
 
 **Without signing in, an interview belongs to a browser.** Clear the cookies,
 switch machines, or leave it idle for an hour, and that browser is a guest

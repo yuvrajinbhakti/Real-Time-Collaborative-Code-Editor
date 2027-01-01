@@ -1000,6 +1000,9 @@ textarea.iv-input {
 .iv-editor .CodeMirror {
     height: 100%;
     min-height: 0;
+    /* App.css pads it for the old page, and padding is added to a height of
+       100%: the editor hung that far over the heading of the output. */
+    padding-top: 0;
     font-size: 15px;
     line-height: 1.5;
 }
@@ -1089,7 +1092,7 @@ textarea.iv-input {
     margin: 0;
     padding: 8px 12px;
     font-size: 13px;
-    color: #f1c75b;
+    opacity: 0.7;
 }
 
 .iv-outputBody {

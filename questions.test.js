@@ -29,8 +29,8 @@ test('every question in the bank is complete, and no two share an id', () => {
   }
 });
 
-test('every question starts the candidate off in each language that can be run', () => {
-  const runnable = Object.keys(LANGUAGES).filter((name) => LANGUAGES[name].runnable);
+test('every question starts the candidate off in each language that runs in the browser', () => {
+  const runnable = Object.keys(LANGUAGES).filter((name) => LANGUAGES[name].runsIn === 'browser');
 
   for (const question of questions.list()) {
     assert.deepEqual(Object.keys(question.starters).sort(), [...runnable].sort(), question.id);

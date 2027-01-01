@@ -5,9 +5,12 @@ import { RUN_TIMEOUT_SECONDS } from '../runner';
 
 const { LANGUAGES } = languages;
 
+const elsewhere = (language) => LANGUAGES[language]?.runsIn === 'service';
+
 function summary(run) {
     const took = `${Math.round(run.durationMs)} ms`;
-    if (run.status === 'timeout') return `Stopped after ${RUN_TIMEOUT_SECONDS} seconds`;
+    // How long a compiler service allows is its own to decide, and to change.
+    if (run.status === 'timeout') return elsewhere(run.language) ? 'Stopped for running too long' : `Stopped after ${RUN_TIMEOUT_SECONDS} seconds`;
     if (run.status === 'error') return `Ended with an error · ${took}`;
     return `Finished · ${took}`;
 }
@@ -34,9 +37,11 @@ const OutputPanel = ({ run, running, language }) => {
                     {status}
                 </span>
             </header>
-            {!current.runnable && (
+            {/* Said before anybody presses Run, and to everybody: it is their code that goes. */}
+            {elsewhere(language) && (
                 <p className="iv-outputNote">
-                    {current.label} cannot be run here yet. JavaScript and Python run in the browser.
+                    {current.label} is compiled and run by a compiler service, not in this browser. Pressing Run sends the code there.
+                    {current.slowToRun ? ` ${current.label} can take up to a minute.` : ''}
                 </p>
             )}
             <pre className="iv-outputBody">

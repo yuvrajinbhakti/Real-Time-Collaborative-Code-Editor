@@ -28,6 +28,7 @@ const ACTIONS = {
     LANGUAGE: 'language', // either direction: the room's language changed
     RUN_STARTED: 'run-started', // somebody pressed Run, in their own browser
     RUN_RESULT: 'run-result', // what that run printed, as text, for everyone else
+    RUN_ELSEWHERE: 'run-elsewhere', // client -> server: compile and run this, in a language a browser cannot; answered with what it printed
     QUESTION: 'question', // host -> server: put this question to the room, answered yes or no; server -> everyone: it is
     ENDED: 'ended', // host -> server: end the interview, or reopen it, answered yes or no; server -> everyone: when it ended, or null
 

@@ -27,13 +27,14 @@ const ACTIONS = require('./src/Actions');
 const { said } = require('./log-line');
 const otRooms = require('./ot-rooms');
 const interviews = require('./interviews');
+const compilerService = require('./compiler-service');
 const recording = require('./recording');
 const hostCookie = require('./host-cookie');
 const session = require('./session');
 const keptRecordings = require('./kept-recordings');
 const metrics = require('./services/metrics');
 const { starterFor, startersFor } = require('./src/languages');
-const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES, MAX_ROOM_PEOPLE } = require('./src/limits');
+const { MAX_ROOM_ID, MAX_NAME, MAX_RUN_OUTPUT, RUN_STATUSES, MAX_ROOM_PEOPLE, MAX_DOCUMENT } = require('./src/limits');
 
 /** The least time between two messages of one kind from one socket, for the kinds a person sends by hand. */
 const EVENT_GAP_MS = 250;
@@ -88,6 +89,9 @@ const RATES = {
     end: BY_HAND,
     runStarted: BY_HAND,
     runResult: BY_HAND,
+    // Each is a compiler started on somebody else's machine, and takes seconds
+    // to answer: a person presses Run, reads, and presses it again.
+    runElsewhere: { burst: 3, everyMs: 4000 },
     paste: BY_HAND,
 };
 
@@ -167,7 +171,15 @@ function evict(roomId) {
     for (const io of servers) io.in(roomId).disconnectSockets(true);
 }
 
-function attach(io) {
+/**
+ * @param {import('socket.io').Server} io
+ * @param {object} [options]
+ * @param {{ run: Function }} [options.runner] what runs the languages a browser cannot: see
+ *   compiler-service.js. A server that is not given one sends no code anywhere.
+ * @param {(socket: import('socket.io').Socket) => string|null} [options.callerOf] the address a
+ *   socket's runs are counted against, or null when that is nobody's to say.
+ */
+function attach(io, { runner = compilerService.switchedOff(), callerOf = () => null } = {}) {
     servers.add(io);
     // Per-instance rather than module-level: the map is this server's view of
     // who is connected, and a second `io` would need its own.
@@ -511,6 +523,9 @@ function attach(io) {
          * it printed. The server's part is to make sure what it passes on is
          * text of a bounded size, from somebody actually in the room, at a rate
          * a person could produce.
+         *
+         * A language with no compiler in the browser is the third message:
+         * see below.
          */
         listen(socket, ACTIONS.RUN_STARTED, ({ roomId }) => {
             if (!inRoom(socket, roomId) || !allowed(socket, 'runStarted')) return;
@@ -526,6 +541,44 @@ function attach(io) {
             recording.note(roomId, { kind: 'run', ...from(socket), status: run.status });
             socket.in(roomId).emit(ACTIONS.RUN_RESULT, shown);
             await interviews.rememberRun(roomId, shown);
+        });
+
+        /*
+         * Running a language the browser cannot: Java, C++, Go.
+         *
+         * Still not executed here. The program is handed to a compiler
+         * service and what it printed is handed back to whoever asked, who
+         * then tells the room the way a run in their own browser is told.
+         *
+         * Asked over the socket and not a route, so that who is asking is
+         * already known: somebody who was let into this interview, on a
+         * connection that is counted. The program is the one in the message
+         * and not the room's text as this server holds it, which is a
+         * keystroke behind a page that is still typing; what is run is what
+         * the person who pressed Run was looking at. It is held to what a
+         * room's text may be, so nothing can be run that could not have been
+         * typed into the room first.
+         *
+         * A refusal that is the caller's doing has no words: the page has
+         * its own for an answer that is not one.
+         */
+        listen(socket, ACTIONS.RUN_ELSEWHERE, async ({ roomId, language, code }, answer) => {
+            // Waited for, if a join is under way: a page that has just come
+            // back sends its join and a run one after the other.
+            const askable =
+                (await nowInRoom(socket, roomId)) &&
+                compilerService.served(language) &&
+                typeof code === 'string' &&
+                code.length <= MAX_DOCUMENT;
+            if (!askable) {
+                answer(null);
+                return;
+            }
+            if (!allowed(socket, 'runElsewhere')) {
+                answer(compilerService.notRun('Too many runs. Wait a few seconds and run again.'));
+                return;
+            }
+            answer(await runner.run(language, code, callerOf(socket)));
         });
 
         /*

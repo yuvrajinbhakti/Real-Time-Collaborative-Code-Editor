@@ -69,7 +69,7 @@ function callers(addressOf, { most = MAX_SOCKETS_PER_CALLER, believed = () => tr
     });
   }
 
-  return { mayOpen, watch, counts: open };
+  return { mayOpen, watch, callerOf, counts: open };
 }
 
 module.exports = { callers, addressFor };

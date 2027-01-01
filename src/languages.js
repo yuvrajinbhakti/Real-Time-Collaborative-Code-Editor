@@ -7,10 +7,13 @@
  * month.
  *
  * `mode` is the CodeMirror mode, and `indentUnit` and `indentWithTabs` are its
- * options of the same names. `runnable` says whether the browser can run
- * it: JavaScript and Python can, in a sandbox, with no server involved. The
- * others need a compiler, which means a server-side runner that does not exist
- * yet, so they highlight and do not run.
+ * options of the same names. `runsIn` says where a program in it is run.
+ * JavaScript and Python run in the `browser` of whoever pressed Run, in a
+ * sandbox, with no server involved. The others need a compiler, which a
+ * browser has not got: they go to a compiler `service`, by way of this
+ * server. See compiler-service.js for which, and for what is sent.
+ * `slowToRun` is for one the service takes most of a minute over, which the
+ * page says before anybody waits for it.
  * `prewarm` says the language is slow enough to start that the browser starts
  * it before anybody presses Run.
  *
@@ -25,7 +28,7 @@ const LANGUAGES = {
         extension: 'js',
         indentUnit: 2,
         indentWithTabs: false,
-        runnable: true,
+        runsIn: 'browser',
         prewarm: false,
         starter: [
             '// Write your solution here, then press Run.',
@@ -44,7 +47,7 @@ const LANGUAGES = {
         extension: 'py',
         indentUnit: 4,
         indentWithTabs: false,
-        runnable: true,
+        runsIn: 'browser',
         prewarm: true,
         starter: [
             '# Write your solution here, then press Run.',
@@ -63,7 +66,7 @@ const LANGUAGES = {
         extension: 'java',
         indentUnit: 4,
         indentWithTabs: false,
-        runnable: false,
+        runsIn: 'service',
         prewarm: false,
         starter: [
             '// Write your solution here.',
@@ -82,7 +85,7 @@ const LANGUAGES = {
         extension: 'cpp',
         indentUnit: 4,
         indentWithTabs: false,
-        runnable: false,
+        runsIn: 'service',
         prewarm: false,
         starter: [
             '// Write your solution here.',
@@ -102,7 +105,8 @@ const LANGUAGES = {
         extension: 'go',
         indentUnit: 4,
         indentWithTabs: true,
-        runnable: false,
+        runsIn: 'service',
+        slowToRun: true,
         prewarm: false,
         starter: [
             '// Write your solution here.',

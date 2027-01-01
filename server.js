@@ -21,6 +21,7 @@ const otRooms = require('./ot-rooms');
 const metrics = require('./services/metrics');
 const { operatorOnly, usable: isUsableToken } = require('./operator-only');
 const { callers, addressFor } = require('./socket-callers');
+const compilerService = require('./compiler-service');
 const { proxyHops } = require('./proxy-hops');
 const { said } = require('./log-line');
 const { MAX_MESSAGE_BYTES } = require('./src/limits');
@@ -257,7 +258,12 @@ pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 // The protocol itself lives in collab-socket.js, shared with the other
 // server. It was duplicated in both for a long time and the copies drifted;
 // that file says how.
-collabSocket.attach(io);
+// With what runs Java, C++ and Go, and whose allowance each run comes out
+// of: the address the socket came from, unless that is plainly a proxy's.
+collabSocket.attach(io, {
+  runner: compilerService.forThisServer(),
+  callerOf: (socket) => (proxies.callersAreVisitors() ? socketCallers.callerOf(socket.request) : null),
+});
 
 const PORT = process.env.PORT || 5000;
 

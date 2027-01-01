@@ -34,13 +34,21 @@ let server;
 let io;
 let base;
 const sockets = [];
+/** What the stand-in for the compiler service was asked to run. Nothing here leaves the machine. */
+const ranElsewhere = [];
+const runner = {
+  run: async (language, code, caller) => {
+    ranElsewhere.push({ language, code, caller });
+    return { status: 'ok', output: `ran ${language}\n`, truncated: false, durationMs: 7 };
+  },
+};
 
 test.before(async () => {
   const app = express();
   interviewRoutes.attach(app);
   server = http.createServer(app);
   io = new Server(server);
-  collabSocket.attach(io);
+  collabSocket.attach(io, { runner, callerOf: (socket) => `address of ${socket.id}` });
   // A room is dropped the moment it empties, as it is with no time to linger:
   // most of what is tested here about an emptied room is what it reopens as.
   await otRooms.init(null, { lingerMs: 0 });
@@ -221,6 +229,72 @@ test('a run is shown to everyone else, labelled by the server, and kept for late
 
   const late = await join(roomId, 'lee');
   assert.equal(late.joined.lastRun.output, 'hello\n');
+});
+
+test('a language the browser cannot run is run for somebody in the room, and for nobody else', async () => {
+  const { roomId } = await createInterview();
+  const other = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  const outsider = await stranger();
+  const run = (from, payload) => from.emitWithAck(ACTIONS.RUN_ELSEWHERE, payload);
+  ranElsewhere.length = 0;
+
+  assert.deepEqual(await run(socket, { roomId, language: 'java', code: 'class Main {}' }), { status: 'ok', output: 'ran java\n', truncated: false, durationMs: 7 });
+  // Counted against the address the server knows the socket by, whatever the message says.
+  assert.deepEqual(ranElsewhere, [{ language: 'java', code: 'class Main {}', caller: `address of ${socket.id}` }]);
+
+  const refused = [
+    [outsider, { roomId, language: 'java', code: 'class Main {}' }],
+    [socket, { roomId: other.roomId, language: 'java', code: 'class Main {}' }],
+    [socket, { roomId: socket.id, language: 'java', code: 'class Main {}' }],
+    [socket, { roomId, language: 'javascript', code: '1' }],
+    [socket, { roomId, language: 'constructor', code: '1' }],
+    [socket, { roomId, language: 'java' }],
+    [socket, { roomId, language: 'java', code: ['class Main {}'] }],
+    [socket, { roomId, language: 'java', code: 'x'.repeat(MAX_DOCUMENT + 1) }],
+    [socket, null],
+  ];
+  for (const [from, payload] of refused) assert.equal(await run(from, payload), null, JSON.stringify(payload)?.slice(0, 80));
+  assert.equal(ranElsewhere.length, 1);
+
+  // As long as a room's text may be is as long as a program may be.
+  assert.equal((await run(socket, { roomId, language: 'cpp', code: 'x'.repeat(MAX_DOCUMENT) })).status, 'ok');
+});
+
+test('one connection may ask for only so many such runs in a row', async () => {
+  const { roomId } = await createInterview();
+  const { socket } = await join(roomId, 'sam');
+  ranElsewhere.length = 0;
+
+  const answers = await Promise.all(Array.from({ length: 5 }, () => socket.emitWithAck(ACTIONS.RUN_ELSEWHERE, { roomId, language: 'go', code: 'package main' })));
+
+  assert.deepEqual(answers.map((answer) => answer.status), ['ok', 'ok', 'ok', 'error', 'error']);
+  assert.match(answers[4].output, /Too many runs/);
+  assert.equal(ranElsewhere.length, 3);
+});
+
+test('a server that was given nothing to run them with sends no code anywhere, and says so', async () => {
+  const app = express();
+  const bare = http.createServer(app);
+  const bareIo = new Server(bare);
+  interviewRoutes.attach(app);
+  collabSocket.attach(bareIo);
+  await new Promise((resolve) => bare.listen(0, resolve));
+  try {
+    const address = `http://localhost:${bare.address().port}`;
+    const { roomId } = await (await fetch(`${address}/api/interviews`, { method: 'POST' })).json();
+    const socket = connect(address, { transports: ['websocket'], reconnection: false });
+    sockets.push(socket);
+    const joined = once(socket, ACTIONS.JOINED);
+    socket.emit(ACTIONS.JOIN, { roomId, username: 'sam' });
+    await joined;
+
+    const answer = await socket.emitWithAck(ACTIONS.RUN_ELSEWHERE, { roomId, language: 'java', code: 'class Main {}' });
+    assert.deepEqual(answer, { status: 'error', output: 'Running Java is switched off on this server.\n', truncated: false, durationMs: 0 });
+    socket.close();
+  } finally {
+    bareIo.close();
+  }
 });
 
 test('run output is cut to a size a room can be sent, and junk is dropped', async () => {

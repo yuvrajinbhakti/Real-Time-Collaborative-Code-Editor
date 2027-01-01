@@ -15,6 +15,7 @@ const pagePolicies = require('./page-policies');
 const otRooms = require('./ot-rooms');
 const hostCookie = require('./host-cookie');
 const { callers, addressFor } = require('./socket-callers');
+const compilerService = require('./compiler-service');
 const { said } = require('./log-line');
 const { MAX_MESSAGE_BYTES } = require('./src/limits');
 
@@ -54,7 +55,10 @@ pagePolicies.serveBuild(app, path.join(__dirname, 'build'));
 // The protocol itself lives in collab-socket.js, shared with the other
 // server. It was duplicated in both for a long time and the copies drifted;
 // that file says how.
-collabSocket.attach(io);
+collabSocket.attach(io, {
+  runner: compilerService.forThisServer(),
+  callerOf: (socket) => socketCallers.callerOf(socket.request),
+});
 
 const PORT = process.env.PORT || 5000;
 // ot-core is an ES module and this file is CommonJS on Node 18, so it is loaded
